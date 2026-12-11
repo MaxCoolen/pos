@@ -24,4 +24,4 @@ export const IS_KASSA = isElectron || localStorage.getItem(SLEUTEL) === 'kassa'
 export const IS_BEHEER = !IS_KASSA
 
 /** Pagina's die in beheermodus (browser op afstand) beschikbaar zijn */
-export const BEHEER_PAGINAS: Page[] = ['rapportages', 'productbeheer', 'instellingen']
+export const BEHEER_PAGINAS: Page[] = ['transacties', 'rapportages', 'productbeheer', 'instellingen']

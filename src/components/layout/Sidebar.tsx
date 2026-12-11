@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   LayoutGrid, Package, BarChart3, Settings, PanelLeftClose, PanelLeftOpen,
-  Power, Download, Bookmark, Minus, LogOut, CloudOff,
+  Power, Download, Bookmark, Minus, LogOut, CloudOff, ReceiptText,
 } from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore'
 import { useInstellingenStore } from '../../store/useInstellingenStore'
@@ -20,6 +20,7 @@ import type { Page } from '../../types'
 export const menuItems: { id: Page; label: string; icon: React.ElementType }[] = [
   { id: 'pos',           label: 'Kassa',                icon: LayoutGrid },
   { id: 'bewaard',       label: 'Geparkeerd',           icon: Bookmark },
+  { id: 'transacties',   label: 'Transacties',          icon: ReceiptText },
   { id: 'productbeheer', label: 'Producten',            icon: Package },
   { id: 'rapportages',   label: 'Rapportages',          icon: BarChart3 },
   { id: 'instellingen',  label: 'Instellingen',         icon: Settings },

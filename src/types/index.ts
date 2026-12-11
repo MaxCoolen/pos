@@ -36,7 +36,7 @@ export interface CartItem {
   notitie?: string                          // optionele opmerking per regel
 }
 
-export type Page = 'pos' | 'bewaard' | 'productbeheer' | 'rapportages' | 'instellingen'
+export type Page = 'pos' | 'bewaard' | 'transacties' | 'productbeheer' | 'rapportages' | 'instellingen'
 
 export interface TransactieRegel {
   naam: string

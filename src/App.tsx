@@ -16,6 +16,7 @@ import { ProductbeheerPage } from './pages/ProductbeheerPage'
 import { RapportagesPage } from './pages/RapportagesPage'
 import { InstellingenPage } from './pages/InstellingenPage'
 import { BewaardWinkelwagensPage } from './pages/BewaardWinkelwagensPage'
+import { TransactiesPage } from './pages/TransactiesPage'
 import { LoginPage } from './pages/LoginPage'
 import { EmployeeSelectPage } from './pages/EmployeeSelectPage'
 import { useAppStore } from './store/useAppStore'
@@ -95,6 +96,7 @@ function Layout() {
       >
         {huidigePagina === 'pos' && <POSPage />}
         {huidigePagina === 'bewaard' && <BewaardWinkelwagensPage />}
+        {huidigePagina === 'transacties' && <TransactiesPage />}
         {huidigePagina === 'productbeheer' && <ProductbeheerPage />}
         {huidigePagina === 'rapportages' && <RapportagesPage />}
         {huidigePagina === 'instellingen' && <InstellingenPage />}
