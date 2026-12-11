@@ -386,7 +386,7 @@ function ProductenTab({ zoek }: { zoek: string }) {
                   </span>
                 ) : null}
               </span>
-              <span className="t-footnote text-[var(--label-3)] tabular-nums w-10 text-right">{p.btw}%</span>
+              <span className="hidden sm:inline t-footnote text-[var(--label-3)] tabular-nums w-10 text-right">{p.btw}%</span>
               <span className="t-headline tabular-nums text-[var(--label)] w-24 text-right">
                 {p.variaties?.length ? <span className="t-footnote text-[var(--label-3)] font-normal mr-1">vanaf</span> : null}
                 {fmtEuro(p.prijs)}
@@ -798,7 +798,7 @@ export function ProductbeheerPage() {
 
   return (
     <div className="flex-1 overflow-y-auto scroll-thin bg-[var(--bg)]">
-      <div className="max-w-[880px] mx-auto px-6 lg:px-10 py-8">
+      <div className="max-w-[880px] mx-auto px-4 sm:px-6 lg:px-10 pt-1 md:pt-8 pb-[calc(2rem+env(safe-area-inset-bottom))]">
         <PageHeader
           title="Producten"
           subtitle={`${aantalProducten} producten · ${ruweCategorieen.length} categorieën`}

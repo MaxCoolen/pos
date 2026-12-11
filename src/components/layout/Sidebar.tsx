@@ -12,10 +12,12 @@ import { useBewaardWinkelwagenStore } from '../../store/useBewaardWinkelwagenSto
 import { useAuthStore } from '../../store/useAuthStore'
 import { minimaliseerApp } from '../../utils/schermBeheer'
 import { IS_KASSA, BEHEER_PAGINAS } from '../../lib/modus'
+import { useIsMobiel } from '../../hooks/useIsMobiel'
+import { useVeegSluiten } from '../../hooks/useVeegSluiten'
 import { Avatar, Merk } from '../ui'
 import type { Page } from '../../types'
 
-const menuItems: { id: Page; label: string; icon: React.ElementType }[] = [
+export const menuItems: { id: Page; label: string; icon: React.ElementType }[] = [
   { id: 'pos',           label: 'Kassa',                icon: LayoutGrid },
   { id: 'bewaard',       label: 'Geparkeerd',           icon: Bookmark },
   { id: 'productbeheer', label: 'Producten',            icon: Package },
@@ -32,6 +34,19 @@ export function Sidebar() {
   const pendingSyncCount = useTransactieStore((s) => s.pendingSyncCount)
   const aantalBewaard = useBewaardWinkelwagenStore((s) => s.bewaarden.length)
   const uitloggen = useAuthStore((s) => s.uitloggen)
+  const mobiel = useIsMobiel()
+  const menuOpen = useAppStore((s) => s.menuOpen)
+  const setMenuOpen = useAppStore((s) => s.setMenuOpen)
+  const veeg = useVeegSluiten({ as: 'x', richting: -1, actief: mobiel && menuOpen, onSluiten: () => setMenuOpen(false) })
+
+  // Mobiel: Escape sluit het menu; naar desktopformaat gaan ook
+  useEffect(() => {
+    if (!mobiel) { if (menuOpen) setMenuOpen(false); return }
+    if (!menuOpen) return
+    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false) }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [mobiel, menuOpen, setMenuOpen])
 
   const items = IS_KASSA ? menuItems : menuItems.filter((m) => BEHEER_PAGINAS.includes(m.id))
   const huidigePagina = IS_KASSA || BEHEER_PAGINAS.includes(opgeslagenPagina) ? opgeslagenPagina : 'rapportages'
@@ -51,20 +66,34 @@ export function Sidebar() {
     return () => clearTimeout(t)
   }, [bevestigAf])
 
-  const k = ingeklapt
+  // Op mobiel is het uitschuifmenu altijd volledig (met namen)
+  const k = mobiel ? false : ingeklapt
   const itemCls = (actief: boolean) =>
     `press press-sm relative flex items-center gap-3 h-11 rounded-[12px] w-full ${k ? 'justify-center px-0' : 'px-3'} ${
       actief ? 'bg-[var(--accent)] text-white' : 'text-[var(--label)] hover:bg-[var(--fill-3)]'
     }`
 
-  return (
+  const aside = (
     <aside
-      className="material flex flex-col shrink-0 py-4 overflow-hidden z-10"
-      style={{
+      className={mobiel
+        ? 'material fixed inset-y-0 left-0 z-50 flex flex-col overflow-hidden'
+        : 'material flex flex-col shrink-0 py-4 overflow-hidden z-10'}
+      style={mobiel ? {
+        width: 'min(304px, 84vw)',
+        paddingTop: 'calc(env(safe-area-inset-top) + 12px)',
+        paddingBottom: 'calc(env(safe-area-inset-bottom) + 12px)',
+        // Open: volgt tijdens het vegen de vinger; los: veert met de SwiftUI-veer
+        transform: menuOpen ? `translateX(${veeg.verschuiving}px)` : 'translateX(-105%)',
+        transition: veeg.sleept ? 'none' : 'transform var(--spring-snappy-duur) var(--spring-snappy)',
+        boxShadow: menuOpen ? '0.5px 0 0 var(--separator), 12px 0 48px rgba(0,0,0,0.18)' : 'none',
+        touchAction: 'pan-y',
+      } : {
         width: k ? 76 : 236,
         transition: 'width var(--spring-snappy-duur) var(--spring-snappy)',
         boxShadow: '0.5px 0 0 var(--separator)',
       }}
+      aria-hidden={mobiel && !menuOpen ? true : undefined}
+      {...(mobiel ? veeg.handlers : {})}
     >
       {/* ── Merk ── */}
       <div className={`flex items-center gap-2.5 px-4 mb-5 ${k ? 'flex-col' : ''}`}>
@@ -76,9 +105,9 @@ export function Sidebar() {
           </div>
         )}
         <button
-          onClick={toggleSidebar}
-          aria-label={k ? 'Menu uitklappen' : 'Menu inklappen'}
-          title={k ? 'Menu uitklappen' : 'Menu inklappen'}
+          onClick={mobiel ? () => setMenuOpen(false) : toggleSidebar}
+          aria-label={mobiel ? 'Menu sluiten' : k ? 'Menu uitklappen' : 'Menu inklappen'}
+          title={mobiel ? 'Menu sluiten' : k ? 'Menu uitklappen' : 'Menu inklappen'}
           className="press w-9 h-9 rounded-[10px] grid place-items-center text-[var(--label-3)] hover:bg-[var(--fill-3)] shrink-0"
         >
           {k ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}
@@ -183,5 +212,24 @@ export function Sidebar() {
         </button>
       </div>
     </aside>
+  )
+
+  if (!mobiel) return aside
+
+  return (
+    <>
+      {/* Gedimde achtergrond: tik = sluiten. Wordt lichter terwijl je het menu wegveegt */}
+      <div
+        aria-hidden
+        onClick={() => setMenuOpen(false)}
+        className="fixed inset-0 z-40 bg-black/35 dark:bg-black/60"
+        style={{
+          opacity: menuOpen ? Math.max(0, 1 + veeg.verschuiving / 304) : 0,
+          pointerEvents: menuOpen ? 'auto' : 'none',
+          transition: veeg.sleept ? 'none' : 'opacity 320ms ease',
+        }}
+      />
+      {aside}
+    </>
   )
 }

@@ -2,9 +2,11 @@
  * Mercaro UI — gedeelde bouwstenen in Apple-stijl.
  * Alle interactie gebruikt de spring-curves uit index.css (.press, .anim-*).
  */
-import { useEffect, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
+import { useIsMobiel } from '../hooks/useIsMobiel'
+import { useVeegSluiten } from '../hooks/useVeegSluiten'
 
 export const fmtEuro = (n: number) =>
   n.toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })
@@ -81,7 +83,29 @@ export function Sheet({
     return () => window.removeEventListener('keydown', h)
   }, [open, dismissable, onClose])
 
+  // Telefoon: onderaan uitschuivende sheet met greep; omlaag vegen sluit hem
+  // (alleen als hij gesloten mag worden). Bij sluiten schuift hij eerst weg.
+  const mobiel = useIsMobiel()
+  const [weg, setWeg] = useState(false)
+  const wegTimer = useRef<ReturnType<typeof setTimeout>>()
+  useEffect(() => () => clearTimeout(wegTimer.current), [])
+  useEffect(() => { if (open) setWeg(false) }, [open])
+  const veeg = useVeegSluiten({
+    as: 'y',
+    richting: 1,
+    drempel: 110,
+    actief: mobiel && open,
+    // Alleen vanaf de greep of de kop: de inhoud zelf moet gewoon kunnen scrollen
+    magStarten: (doel) => Boolean(doel.closest('[data-sheet-greep]')),
+    onSluiten: () => {
+      if (!dismissable || !onClose) return
+      setWeg(true)
+      wegTimer.current = setTimeout(onClose, 260)
+    },
+  })
+
   if (!open) return null
+  const verschuiving = weg ? '100%' : `${dismissable ? veeg.verschuiving : veeg.verschuiving * 0.25}px`
   // Via een portal in <body>: staat de sheet binnen een element met transform
   // (bijv. een anim-rise-pagina), dan zou `fixed` anders relatief aan dát element
   // worden en valt de sheet half buiten beeld.
@@ -89,13 +113,38 @@ export function Sheet({
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-6" role="dialog" aria-modal="true" aria-label={label}>
       <div
         className="anim-backdrop absolute inset-0 bg-black/35 dark:bg-black/60"
+        style={{
+          opacity: weg ? 0 : Math.max(0.25, 1 - Math.max(0, veeg.verschuiving) / 500),
+          transition: veeg.sleept ? 'none' : 'opacity 260ms ease',
+        }}
         onClick={dismissable ? onClose : undefined}
       />
       <div
-        className="anim-sheet relative w-full max-h-[94dvh] overflow-hidden flex flex-col rounded-t-[28px] sm:rounded-[28px] [&>*]:min-h-0"
-        style={{ maxWidth: width, background: 'var(--surface)', boxShadow: 'var(--shadow-sheet)' }}
+        className="anim-sheet relative w-full max-h-[94dvh] flex flex-col [&>*]:min-h-0 max-sm:max-h-[calc(100dvh-env(safe-area-inset-top)-12px)]"
+        style={{ maxWidth: width }}
+        {...(mobiel ? veeg.handlers : {})}
       >
-        {children}
+        {/* De binnenste laag is de sheet zelf en beweegt mee met de vinger; de
+            buitenste houdt de binnenkomst-animatie (een animatie met fill-mode
+            overschrijft anders de transform van het vegen) */}
+        <div
+          className="flex flex-col min-h-0 flex-1 overflow-hidden rounded-t-[28px] sm:rounded-[28px] [&>*]:min-h-0 max-sm:pb-[env(safe-area-inset-bottom)]"
+          style={{
+            background: 'var(--surface)',
+            boxShadow: 'var(--shadow-sheet)',
+            ...(mobiel ? {
+              transform: `translateY(${verschuiving})`,
+              transition: veeg.sleept ? 'none' : 'transform var(--spring-snappy-duur) var(--spring-snappy)',
+            } : {}),
+          }}
+        >
+          {mobiel && (
+            <div data-sheet-greep className="shrink-0 flex justify-center pt-2 -mb-1" style={{ touchAction: 'none' }} aria-hidden>
+              <span className="w-9 h-[5px] rounded-full bg-[var(--fill)]" />
+            </div>
+          )}
+          {children}
+        </div>
       </div>
     </div>,
     document.body,
@@ -106,7 +155,7 @@ export function SheetHeader({
   title, subtitle, onClose, leading, trailing,
 }: { title: ReactNode; subtitle?: ReactNode; onClose?: () => void; leading?: ReactNode; trailing?: ReactNode }) {
   return (
-    <div className="flex items-start gap-3 px-6 pt-6 pb-4 shrink-0">
+    <div data-sheet-greep className="flex items-start gap-3 px-5 sm:px-6 pt-4 sm:pt-6 pb-4 shrink-0" style={{ touchAction: 'pan-x' }}>
       {leading}
       <div className="flex-1 min-w-0">
         <h2 className="t-title2 text-[var(--label)] truncate">{title}</h2>
@@ -249,7 +298,7 @@ export function EmptyState({ icon, title, text, action }: { icon: ReactNode; tit
 /** Paginakop in macOS/iPadOS-stijl */
 export function PageHeader({ title, subtitle, actions }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode }) {
   return (
-    <header className="flex flex-wrap items-end justify-between gap-4 mb-7">
+    <header className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3 mb-5 md:mb-7">
       <div className="min-w-0">
         <h1 className="t-largetitle text-[var(--label)]">{title}</h1>
         {subtitle && <div className="t-subhead text-[var(--label-3)] mt-1">{subtitle}</div>}

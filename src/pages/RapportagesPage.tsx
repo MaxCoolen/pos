@@ -80,7 +80,7 @@ type Snelkeuze = 'vandaag' | 'gisteren' | 'week' | 'maand' | 'eigen'
 
 function Kerncijfer({ label, waarde, sub, groot }: { label: string; waarde: string; sub?: string; groot?: boolean }) {
   return (
-    <div className="card p-5 flex flex-col justify-between min-h-[118px]">
+    <div className="card p-5 h-full flex flex-col justify-between min-h-[118px]">
       <p className="t-overline">{label}</p>
       <div>
         <p className={`tabular-nums font-bold tracking-[-0.03em] text-[var(--label)] ${groot ? 'text-[40px] leading-[46px]' : 'text-[28px] leading-[34px]'}`}>{waarde}</p>
@@ -570,7 +570,7 @@ function TransactieLijst({ transacties }: { transacties: Transactie[] }) {
                   onClick={() => setGekozen(t)}
                   className="w-full flex items-center gap-3 px-4 min-h-[60px] py-2 text-left hover:bg-[var(--fill-3)] active:bg-[var(--fill-2)] transition-colors"
                 >
-                  <span className="t-subhead tabular-nums text-[var(--label-3)] w-11 shrink-0">{tijd(t.tijdstip)}</span>
+                  <span className="hidden sm:block t-subhead tabular-nums text-[var(--label-3)] w-11 shrink-0">{tijd(t.tijdstip)}</span>
                   <span
                     className="w-8 h-8 rounded-full grid place-items-center shrink-0"
                     style={{
@@ -585,6 +585,7 @@ function TransactieLijst({ transacties }: { transacties: Transactie[] }) {
                       {t.regels.map((r) => `${r.aantal}× ${r.naam}`).join(', ')}
                     </span>
                     <span className="block t-footnote text-[var(--label-3)] truncate">
+                      <span className="sm:hidden tabular-nums">{tijd(t.tijdstip)} · </span>
                       {t.bestelnummer != null && !t.isTerugboeking ? `Nr. ${t.bestelnummer} · ` : ''}
                       {t.isTerugboeking ? 'Terugboeking' : m?.label ?? '—'}{t.medewerker ? ` · ${t.medewerker}` : ''}
                     </span>
@@ -958,7 +959,7 @@ export function RapportagesPage() {
 
   return (
     <div className="flex-1 overflow-y-auto scroll-thin bg-[var(--bg)]">
-      <div className="max-w-[1180px] mx-auto px-6 lg:px-10 py-8">
+      <div className="max-w-[1180px] mx-auto px-4 sm:px-6 lg:px-10 pt-1 md:pt-8 pb-[calc(2rem+env(safe-area-inset-bottom))]">
         <PageHeader
           title="Rapportages"
           subtitle={
@@ -1025,7 +1026,7 @@ export function RapportagesPage() {
                 ? `gem. ${getal(totaalStuks / dagRijen.length, 1)} per verkoopdag`
                 : cijfers.aantal > 0 ? `gem. ${getal(totaalStuks / cijfers.aantal, 1)} per bon` : undefined}
             />
-            <Kerncijfer label="Gemiddelde bon" waarde={fmtEuro(cijfers.gemiddeld)} />
+            <div className="col-span-2 lg:col-span-1"><Kerncijfer label="Gemiddelde bon" waarde={fmtEuro(cijfers.gemiddeld)} /></div>
             <div className="card p-5 col-span-2 lg:col-span-1 flex flex-col justify-between min-h-[118px]">
               <p className="t-overline">Betaalwijze</p>
               <div className="space-y-1.5">

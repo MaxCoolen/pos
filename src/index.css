@@ -221,6 +221,19 @@ html.dark {
   .scroll-thin::-webkit-scrollbar-thumb { background: var(--fill); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
 }
 
+/* ── Telefoon (beheer op afstand) ────────────────────────────────────────── */
+@media (max-width: 639.98px) {
+  /* Sheets schuiven zoals in iOS helemaal van onderen in beeld */
+  .anim-sheet { animation-name: sheet-up; }
+}
+@keyframes sheet-up { from { transform: translateY(100%); } to { transform: none; } }
+
+@media (max-width: 767.98px) {
+  /* iOS zoomt in op velden met tekst kleiner dan 16 px: dat voorkomen we */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  select, textarea { font-size: max(16px, 1em); }
+}
+
 /* Toegankelijkheid: geen beweging als het systeem daarom vraagt */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

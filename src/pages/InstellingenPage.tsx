@@ -835,7 +835,7 @@ export function InstellingenPage() {
 
   return (
     <div className="flex-1 overflow-y-auto scroll-thin bg-[var(--bg)]">
-      <div className="max-w-[1120px] mx-auto px-6 lg:px-10 py-8">
+      <div className="max-w-[1120px] mx-auto px-4 sm:px-6 lg:px-10 pt-1 md:pt-8 pb-[calc(2rem+env(safe-area-inset-bottom))]">
         <PageHeader title="Instellingen" />
 
         <div className="lg:grid lg:grid-cols-[248px_1fr] lg:gap-10 items-start">
@@ -856,7 +856,7 @@ export function InstellingenPage() {
                 </button>
               ))}
             </div>
-            <div className="lg:hidden flex gap-2 overflow-x-auto scrollbar-hide -mx-6 px-6">
+            <div className="lg:hidden flex gap-2 overflow-x-auto scrollbar-hide -mx-4 px-4 sm:-mx-6 sm:px-6">
               {TABS.map((t) => (
                 <button
                   key={t.id}

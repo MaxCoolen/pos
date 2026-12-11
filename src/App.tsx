@@ -8,7 +8,9 @@ import { useInstellingenStore, berekenActiefThema } from './store/useInstellinge
 import { useTransactieStore } from './store/useTransactieStore'
 import { usePromoStore } from './store/usePromoStore'
 import { KLANTENDISP_KEY } from './pages/CustomerDisplayPage'
-import { Sidebar } from './components/layout/Sidebar'
+import { Sidebar, menuItems } from './components/layout/Sidebar'
+import { MobielBalk } from './components/layout/MobielBalk'
+import { useIsMobiel } from './hooks/useIsMobiel'
 import { POSPage } from './pages/POSPage'
 import { ProductbeheerPage } from './pages/ProductbeheerPage'
 import { RapportagesPage } from './pages/RapportagesPage'
@@ -72,11 +74,25 @@ function Layout() {
     }
   }, [])
 
-  return (
-    <div className="flex h-[100dvh] bg-[var(--bg)] overflow-hidden">
-      <Sidebar />
+  // Mobiel: de kleine titel in de navigatiebalk verschijnt zodra de pagina
+  // (het directe kind van <main> dat scrollt) voorbij de grote titel is
+  const mobiel = useIsMobiel()
+  const [gescrold, setGescrold] = useState(false)
+  useEffect(() => setGescrold(false), [huidigePagina])
+  const titel = menuItems.find((m) => m.id === huidigePagina)?.label ?? ''
 
-      <main className="flex flex-1 min-w-0 overflow-hidden">
+  return (
+    <div className={`flex h-[100dvh] bg-[var(--bg)] overflow-hidden ${mobiel ? 'flex-col' : ''}`}>
+      <Sidebar />
+      {mobiel && <MobielBalk titel={titel} gescrold={gescrold} />}
+
+      <main
+        className="flex flex-1 min-w-0 min-h-0 overflow-hidden"
+        onScrollCapture={mobiel ? (e) => {
+          const doel = e.target as HTMLElement
+          if (doel.parentElement === e.currentTarget) setGescrold(doel.scrollTop > 34)
+        } : undefined}
+      >
         {huidigePagina === 'pos' && <POSPage />}
         {huidigePagina === 'bewaard' && <BewaardWinkelwagensPage />}
         {huidigePagina === 'productbeheer' && <ProductbeheerPage />}
