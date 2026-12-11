@@ -12,6 +12,8 @@
     "electron:build": "tsc -b && cross-env ELECTRON_BUILD=true vite build && electron-builder"
   },
   "dependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "@supabase/supabase-js": "^2.99.1",
     "lucide-react": "^0.468.0",
     "qrcode.react": "^4.2.0",

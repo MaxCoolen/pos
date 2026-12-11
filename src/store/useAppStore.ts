@@ -15,7 +15,7 @@ export const useAppStore = create<AppStore>()(
   persist(
     (set) => ({
       huidigePagina: 'pos',
-      sidebarIngeklapt: false,
+      sidebarIngeklapt: true,
       currentStoreId: null,
 
       navigeerNaar: (pagina) => set({ huidigePagina: pagina }),

@@ -1,192 +1,145 @@
 import { create } from 'zustand'
-import type { RealtimeChannel } from '@supabase/supabase-js'
-import type { CartItem, Product } from '../types'
-import { supabase } from '../lib/supabase'
-import { useAppStore } from './useAppStore'
+import { persist } from 'zustand/middleware'
+import type { BestelType, CartItem, Product, ProductVariatie, ProductExtra } from '../types'
+import { usePersoneelStore } from './usePersoneelStore'
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function dbToCartItem(row: any): CartItem {
-  return {
-    product: {
-      id: row.product_id as string,
-      naam: row.product_naam as string,
-      prijs: Number(row.product_prijs),
-      categorie: 'Overig', // category not stored in cart_items, filled from product list if needed
-      prijsType: (row.product_prijs_type as 'stuk' | 'kg') ?? 'stuk',
-      btw: 9, // btw not stored in cart_items
-      kleur: undefined,
-    },
-    aantal: Number(row.aantal),
-  }
-}
+// Eén winkelwagen per medewerker (zoals bij Avery Berkel-kassa's): wisselt de
+// actieve medewerker, dan wordt de huidige wagen geparkeerd en die van de nieuwe
+// medewerker geladen. Alles leeft lokaal op dit apparaat (geen netwerk nodig) en
+// wordt in localStorage bewaard, zodat een herstart geen bestelling wist.
+//
+// `items` is altijd de wagen van de actieve medewerker; alle bestaande code
+// (Cart, BetalingModal, klantenscherm) werkt daardoor ongewijzigd.
 
 interface CartStore {
   items: CartItem[]
   geselecteerdId: string | null
-  cartId: string | null
-  _channel: RealtimeChannel | null
-  voegToe: (product: Product) => void
+  /** Medewerker van wie `items` is */
+  eigenaarId: string | null
+  /** Geparkeerde wagens van de andere medewerkers */
+  geparkeerd: Record<string, CartItem[]>
+  /** Afhalen of hier eten; terug naar 'afhalen' na elke bestelling */
+  bestelType: BestelType
+  zetBestelType: (t: BestelType) => void
+  voegToe: (product: Product, variatie?: ProductVariatie | null, extras?: ProductExtra[]) => void
   verwijder: (productId: string) => void
   updateAantal: (productId: string, aantal: number) => void
   selecteer: (productId: string | null) => void
   leegmaken: () => void
+  /** Vervang de bestelling exact (aantallen, kg, variaties) — voor geparkeerde bestellingen */
+  laadItems: (items: CartItem[]) => void
   totaal: () => number
-  laadMedewerkerCart: (employeeId: string) => Promise<void>
-  ontkoppelMedewerker: () => Promise<void>
+  wisselNaar: (medewerkerId: string | null) => void
 }
 
-export const useCartStore = create<CartStore>((set, get) => ({
-  items: [],
-  geselecteerdId: null,
-  cartId: null,
-  _channel: null,
+export const useCartStore = create<CartStore>()(
+  persist(
+    (set, get) => ({
+      items: [],
+      geselecteerdId: null,
+      eigenaarId: null,
+      geparkeerd: {},
+      bestelType: 'afhalen',
 
-  voegToe: (product) => {
-    set((state) => {
-      const bestaand = state.items.find((i) => i.product.id === product.id)
-      const nieuweItems = bestaand
-        ? state.items.map((i) =>
-            i.product.id === product.id ? { ...i, aantal: i.aantal + 1 } : i
-          )
-        : [...state.items, { product, aantal: 1 }]
-      return { items: nieuweItems, geselecteerdId: product.id }
-    })
-    // Persist to Supabase
-    const { cartId, items } = get()
-    if (!supabase || !cartId) return
-    const item = items.find((i) => i.product.id === product.id)
-    const nieuweAantal = item ? item.aantal : 1
-    supabase
-      .from('cart_items')
-      .upsert(
-        {
-          cart_id: cartId,
-          product_id: product.id,
-          product_naam: product.naam,
-          product_prijs: product.prijs,
-          product_prijs_type: product.prijsType,
-          aantal: nieuweAantal,
-        },
-        { onConflict: 'cart_id,product_id' }
-      )
-      .then(({ error }) => { if (error) console.error(error) })
-  },
+      zetBestelType: (bestelType) => set({ bestelType }),
 
-  verwijder: (productId) => {
-    set((state) => ({
-      items: state.items.filter((i) => i.product.id !== productId),
-      geselecteerdId: state.geselecteerdId === productId ? null : state.geselecteerdId,
-    }))
-    const { cartId } = get()
-    if (!supabase || !cartId) return
-    supabase
-      .from('cart_items')
-      .delete()
-      .eq('cart_id', cartId)
-      .eq('product_id', productId)
-      .then(({ error }) => { if (error) console.error(error) })
-  },
+      voegToe: (product, variatie, extras) => {
+        set((state) => {
+          const bestaand = state.items.find((i) => i.product.id === product.id)
+          const items = bestaand
+            ? state.items.map((i) => (i.product.id === product.id ? { ...i, aantal: i.aantal + 1 } : i))
+            : [
+                ...state.items,
+                {
+                  product,
+                  aantal: 1,
+                  geselecteerdeVariatie: variatie ?? undefined,
+                  geselecteerdeExtras: extras ?? [],
+                },
+              ]
+          return { items, geselecteerdId: product.id }
+        })
+      },
 
-  updateAantal: (productId, aantal) => {
-    if (aantal <= 0) {
-      get().verwijder(productId)
-      return
-    }
-    set((state) => ({
-      items: state.items.map((i) => (i.product.id === productId ? { ...i, aantal } : i)),
-    }))
-    const { cartId } = get()
-    if (!supabase || !cartId) return
-    supabase
-      .from('cart_items')
-      .update({ aantal })
-      .eq('cart_id', cartId)
-      .eq('product_id', productId)
-      .then(({ error }) => { if (error) console.error(error) })
-  },
+      verwijder: (productId) =>
+        set((state) => ({
+          items: state.items.filter((i) => i.product.id !== productId),
+          geselecteerdId: state.geselecteerdId === productId ? null : state.geselecteerdId,
+        })),
 
-  selecteer: (productId) => set({ geselecteerdId: productId }),
+      updateAantal: (productId, aantal) => {
+        if (!(aantal > 0)) { get().verwijder(productId); return }
+        set((state) => ({
+          items: state.items.map((i) => (i.product.id === productId ? { ...i, aantal } : i)),
+        }))
+      },
 
-  leegmaken: () => {
-    const { cartId } = get()
-    set({ items: [], geselecteerdId: null })
-    if (!supabase || !cartId) return
-    supabase.from('cart_items').delete().eq('cart_id', cartId).then(({ error }) => { if (error) console.error(error) })
-  },
+      selecteer: (productId) => set({ geselecteerdId: productId }),
 
-  totaal: () =>
-    get().items.reduce((sum, item) => sum + item.product.prijs * item.aantal, 0),
+      leegmaken: () => set({ items: [], geselecteerdId: null, bestelType: 'afhalen' }),
 
-  laadMedewerkerCart: async (employeeId: string) => {
-    const storeId = useAppStore.getState().currentStoreId
-    if (!supabase || !storeId) return
+      laadItems: (items) => set({ items: items.map((i) => ({ ...i })), geselecteerdId: null, bestelType: 'afhalen' }),
 
-    // Cleanup old subscription
-    const { _channel } = get()
-    if (_channel) await supabase.removeChannel(_channel)
+      // product.prijs is de effectieve gecombineerde prijs (variatie.prijs + extras.meerprijs)
+      // ingesteld door bouwVirtueelProduct in VariatieModal.
+      totaal: () => get().items.reduce((sum, item) => sum + item.product.prijs * item.aantal, 0),
 
-    // Find or create active cart for this employee in this store
-    let cartId: string | null = null
+      wisselNaar: (medewerkerId) => {
+        const { eigenaarId, items, geparkeerd } = get()
+        if (medewerkerId === eigenaarId) return
 
-    const { data: existingCart } = await supabase
-      .from('carts')
-      .select('id')
-      .eq('store_id', storeId)
-      .eq('employee_id', employeeId)
-      .eq('status', 'active')
-      .single()
-
-    if (existingCart) {
-      cartId = existingCart.id as string
-      // Load cart items
-      const { data: cartItems } = await supabase
-        .from('cart_items')
-        .select('*')
-        .eq('cart_id', cartId)
-      set({
-        cartId,
-        items: (cartItems ?? []).map(dbToCartItem),
-        geselecteerdId: null,
-      })
-    } else {
-      // Create a new active cart
-      const { data: newCart } = await supabase
-        .from('carts')
-        .insert({ store_id: storeId, employee_id: employeeId, status: 'active' })
-        .select('id')
-        .single()
-      cartId = (newCart?.id as string) ?? null
-      set({ cartId, items: [], geselecteerdId: null })
-    }
-
-    if (!cartId) return
-
-    // Subscribe to real-time cart_items changes for this cart
-    const channel = supabase
-      .channel(`cart-${cartId}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'cart_items', filter: `cart_id=eq.${cartId}` },
-        async () => {
-          // Re-fetch to get authoritative state from any terminal
-          const { data } = await supabase!
-            .from('cart_items')
-            .select('*')
-            .eq('cart_id', cartId)
-          if (data) {
-            set({ items: data.map(dbToCartItem) })
-          }
+        const nieuwGeparkeerd = { ...geparkeerd }
+        // Huidige wagen parkeren bij zijn eigenaar
+        if (eigenaarId) {
+          if (items.length > 0) nieuwGeparkeerd[eigenaarId] = items
+          else delete nieuwGeparkeerd[eigenaarId]
         }
-      )
-      .subscribe()
 
-    set({ _channel: channel })
-  },
+        let nieuweItems: CartItem[] = []
+        if (medewerkerId) {
+          nieuweItems = nieuwGeparkeerd[medewerkerId] ?? []
+          delete nieuwGeparkeerd[medewerkerId]
+          // Wagen zonder eigenaar (bijv. van vóór deze functie) gaat naar wie hem oppakt
+          if (!eigenaarId && items.length > 0 && nieuweItems.length === 0) nieuweItems = items
+        } else if (!eigenaarId) {
+          nieuweItems = items // geen eigenaar → geen eigenaar: niets kwijtraken
+        }
 
-  ontkoppelMedewerker: async () => {
-    const { _channel } = get()
-    if (_channel && supabase) await supabase.removeChannel(_channel)
-    // Clear local state; Supabase cart remains active for next login
-    set({ items: [], geselecteerdId: null, cartId: null, _channel: null })
-  },
-}))
+        set({
+          items: nieuweItems,
+          geselecteerdId: null,
+          bestelType: 'afhalen',
+          eigenaarId: medewerkerId,
+          geparkeerd: nieuwGeparkeerd,
+        })
+      },
+    }),
+    {
+      name: 'pos-cart',
+      version: 2,
+      partialize: (state) => ({
+        items: state.items,
+        eigenaarId: state.eigenaarId,
+        geparkeerd: state.geparkeerd,
+      }),
+      migrate: (oud) => {
+        const o = (oud ?? {}) as { items?: CartItem[]; eigenaarId?: string | null; geparkeerd?: Record<string, CartItem[]> }
+        return { items: o.items ?? [], eigenaarId: o.eigenaarId ?? null, geparkeerd: o.geparkeerd ?? {} } as never
+      },
+    },
+  ),
+)
+
+// Volg de actieve medewerker: elke wissel (zijbalk, medewerkerscherm, uitloggen)
+// parkeert/laadt automatisch de juiste winkelwagen.
+// Niet in het klantenscherm-venster: dat leest alleen mee en mag de wagens niet herschikken.
+const isKlantenscherm =
+  window.location.pathname === '/customer-display' || window.location.hash === '#klantenscherm'
+if (!isKlantenscherm) {
+  useCartStore.getState().wisselNaar(usePersoneelStore.getState().activeMedewerkerId)
+  usePersoneelStore.subscribe((state, vorige) => {
+    if (state.activeMedewerkerId !== vorige.activeMedewerkerId) {
+      useCartStore.getState().wisselNaar(state.activeMedewerkerId)
+    }
+  })
+}

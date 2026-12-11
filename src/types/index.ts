@@ -3,13 +3,13 @@ export type BtwPercentage = 0 | 9 | 21
 export interface ProductVariatie {
   id: string
   naam: string
-  meerprijs: number   // additional price on top of base price
+  prijs: number   // VOLLEDIGE prijs van het product bij deze variatie (niet meerprijs bovenop basis)
 }
 
 export interface ProductExtra {
   id: string
   naam: string
-  meerprijs: number   // 0 = free extra
+  meerprijs: number   // 0 = gratis extra (toeslag bovenop de variatie/basisprijs)
 }
 
 export interface Product {
@@ -22,20 +22,28 @@ export interface Product {
   kleur?: string
   variaties?: ProductVariatie[]
   extras?: ProductExtra[]
+  /** Staat dit product in een bestelling, dan wordt er een keukenbon geprint */
+  keukenbon?: boolean
 }
+
+export type BestelType = 'afhalen' | 'hier'
 
 export interface CartItem {
   product: Product
   aantal: number
+  geselecteerdeVariatie?: ProductVariatie   // gekozen variatie (bevat de volledige variatieprijs)
+  geselecteerdeExtras?: ProductExtra[]      // gekozen extras (meerprijs bovenop variatieprijs)
+  notitie?: string                          // optionele opmerking per regel
 }
 
-export type Page = 'pos' | 'productbeheer' | 'rapportages' | 'instellingen' | 'etiketten'
+export type Page = 'pos' | 'bewaard' | 'productbeheer' | 'rapportages' | 'instellingen'
 
 export interface TransactieRegel {
   naam: string
   categorie: string
   aantal: number
   prijs: number
+  subRegels?: { naam: string; prijs: number }[]   // variatie + extras voor weergave op de bon
 }
 
 export type Betaalmethode = 'contant' | 'pin' | 'cadeaubon' | 'gesplitst'
@@ -59,6 +67,11 @@ export interface BonData {
   betaaldCents?: number
   wisselgeldCents?: number
   medewerker?: string
+  bestelnummer?: number
+  bestelType?: BestelType
+  /** Alleen bij een gesplitste betaling */
+  contantCents?: number
+  pinCents?: number
 }
 
 export interface Transactie {
@@ -74,22 +87,15 @@ export interface Transactie {
   employeeId?: string
   betaaldCents?: number
   wisselgeldCents?: number
+  bestelnummer?: number
+  bestelType?: BestelType
+  /** Alleen bij een gesplitste betaling: welk deel contant en welk deel pin */
+  contantCents?: number
+  pinCents?: number
   // refund support
   isTerugboeking?: boolean         // true = this is a refund record
   origineelTransactieId?: string   // which transaction was refunded
   isTerugGeboekt?: boolean         // true = original has been refunded
-}
-
-export interface Dagafsluiting {
-  id: string
-  datum: string           // yyyy-mm-dd
-  tijdstip: string        // ISO timestamp of closing
-  aantalTransacties: number
-  omzet: number
-  contant: number
-  pin: number
-  cadeaubon: number
-  btw: number
 }
 
 export interface Categorie {

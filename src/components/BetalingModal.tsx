@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  X, ArrowLeft, Banknote, CreditCard, Gift, SplitSquareHorizontal,
-  Delete, CheckCircle2, XCircle, Printer, Loader2, WifiOff,
+  ChevronLeft, Banknote, CreditCard, Gift, Delete, Check, X,
+  Printer, Loader2, WifiOff, ChevronRight, AlertTriangle, RotateCw, Split, ChefHat,
 } from 'lucide-react'
 import { useMollieTerminal } from '../hooks/useMollieTerminal'
 import { useBetalingStore } from '../store/useBetalingStore'
@@ -10,325 +10,438 @@ import { useTransactieStore } from '../store/useTransactieStore'
 import { useKortingStore } from '../store/useKortingStore'
 import { usePersoneelStore } from '../store/usePersoneelStore'
 import { useAppStore } from '../store/useAppStore'
+import { useProductStore } from '../store/useProductStore'
+import { useInstellingenStore } from '../store/useInstellingenStore'
+import { toonMelding } from '../store/useMeldingStore'
 import { berekenKortingen, berekenItemKortingMap } from '../utils/kortingBerekening'
+import { volgendBestelnummer } from '../utils/bestelnummer'
+import {
+  kanPrinten, openLade, printKeukenbon, printKlantbon, keukenRegelsUitCart, type KeukenbonData,
+} from '../lib/printer'
 import { BonView } from './BonView'
-import type { Betaalmethode, BonData, Transactie } from '../types'
+import { Button, IconButton, Sheet, SheetHeader, fmtEuro } from './ui'
+import type { Betaalmethode, BonData, CartItem, Transactie } from '../types'
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
-function fmt(cents: number) {
-  return (cents / 100).toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })
-}
-function fmtBedrag(n: number) {
-  return n.toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })
+const fmt = (cents: number) => fmtEuro(cents / 100)
+
+type Scherm = 'methode' | 'contant' | 'pin' | 'cadeaubon' | 'splits' | 'splits-pin' | 'bon'
+
+/** Moet deze bestelling naar de keuken? Ja zodra één product het vinkje heeft. */
+function heeftKeukenbon(items: CartItem[]): boolean {
+  const producten = useProductStore.getState().producten
+  return items.some((i) => {
+    // Producten met variaties/extra's hebben een samengesteld id: "productId__variatie__extras"
+    const basisId = i.product.id.split('__')[0]
+    const actueel = producten.find((p) => p.id === basisId)
+    return actueel ? Boolean(actueel.keukenbon) : Boolean(i.product.keukenbon)
+  })
 }
 
-type Scherm = 'methode' | 'contant' | 'pin' | 'cadeaubon' | 'bon'
+/** Sneltoetsen negeren als er in een tekstveld getypt wordt */
+function inVeld(e: KeyboardEvent) {
+  const el = e.target as HTMLElement | null
+  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+}
 
-// ─── method selection ─────────────────────────────────────────────────────────
+function TerugKnop({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  return (
+    <IconButton label="Terug" onClick={onClick} disabled={disabled} className="disabled:opacity-30 disabled:pointer-events-none">
+      <ChevronLeft size={20} strokeWidth={2.4} />
+    </IconButton>
+  )
+}
+
+/** Groot bedrag in het midden van een scherm */
+function Bedrag({ label, cents, tone = 'label' }: { label: string; cents: number; tone?: 'label' | 'green' | 'red' }) {
+  const kleur = tone === 'green' ? 'var(--green)' : tone === 'red' ? 'var(--red)' : 'var(--label)'
+  return (
+    <div className="text-center">
+      <p className="t-overline">{label}</p>
+      <p className="tabular-nums font-bold tracking-[-0.03em] text-[52px] leading-[60px] mt-1" style={{ color: kleur }}>
+        {fmt(cents)}
+      </p>
+    </div>
+  )
+}
+
+// ─── methode kiezen ───────────────────────────────────────────────────────────
 
 function MethodeKeuze({
-  totaal,
-  kortingBedrag,
-  onKies,
-  onSluiten,
+  totaal, kortingBedrag, onKies, onSluiten,
 }: {
   totaal: number
   kortingBedrag: number
   onKies: (s: Scherm) => void
   onSluiten: () => void
 }) {
-  const netto = totaal - kortingBedrag
+  const netto = Math.max(0, totaal - kortingBedrag)
+
+  // Sneltoetsen voor wie een toetsenbord heeft: 1 contant, 2 pin, 3 cadeaubon
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (inVeld(e)) return
+      if (e.key === '1') onKies('contant')
+      else if (e.key === '2') onKies('pin')
+      else if (e.key === '3') onKies('splits')
+      else if (e.key === '4') onKies('cadeaubon')
+    }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [onKies])
+
   return (
-    <div>
-      <div
-        className="flex items-center justify-between p-5"
-        style={{ borderBottom: '1px solid var(--pos-border)' }}
-      >
-        <div>
-          <h2 className="font-black text-lg" style={{ color: 'var(--pos-t1)' }}>Afrekenen</h2>
-          <div className="mt-0.5">
-            {kortingBedrag > 0 ? (
-              <span className="text-sm">
-                <span className="line-through font-mono" style={{ color: 'var(--pos-t3)' }}>{fmtBedrag(totaal)}</span>
-                {' '}
-                <span className="font-bold text-emerald-400 font-mono">{fmtBedrag(netto)}</span>
-              </span>
-            ) : (
-              <span className="text-sm font-bold font-mono" style={{ color: 'var(--pos-t1)' }}>
-                {fmtBedrag(totaal)}
-              </span>
-            )}
-          </div>
+    <>
+      <SheetHeader title="Afrekenen" onClose={onSluiten} />
+
+      <div className="px-6 pb-2">
+        <div className="text-center py-4">
+          <p className="tabular-nums font-bold tracking-[-0.035em] text-[60px] leading-[66px] text-[var(--label)]">
+            {fmtEuro(netto)}
+          </p>
+          {kortingBedrag > 0 && (
+            <p className="t-subhead mt-1">
+              <span className="line-through text-[var(--label-3)] tabular-nums">{fmtEuro(totaal)}</span>
+              <span className="ml-2 font-semibold text-[var(--green)] tabular-nums">−{fmtEuro(kortingBedrag)} korting</span>
+            </p>
+          )}
         </div>
-        <button
-          onClick={onSluiten}
-          className="w-9 h-9 rounded-xl flex items-center justify-center transition-colors"
-          style={{ color: 'var(--pos-t3)' }}
-          onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--pos-hover)')}
-          onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'transparent')}
-        >
-          <X size={18} />
-        </button>
       </div>
 
-      <div className="p-5 space-y-3">
+      <div className="px-6 pb-6 space-y-3">
         <div className="grid grid-cols-2 gap-3">
-          <button
+          <MethodeTegel
+            icon={<Banknote size={30} strokeWidth={2} />}
+            label="Contant"
+            kleur="var(--green-bright)"
+            tint="var(--green-tint)"
+            sneltoets="1"
             onClick={() => onKies('contant')}
-            className="flex flex-col items-center justify-center gap-3 py-8 rounded-2xl active:scale-[0.97] transition-all duration-100 min-h-[120px]"
-            style={{ backgroundColor: 'rgba(16,185,129,0.10)', border: '2px solid rgba(16,185,129,0.30)' }}
-            onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'rgba(16,185,129,0.16)')}
-            onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'rgba(16,185,129,0.10)')}
-          >
-            <div className="w-12 h-12 rounded-xl bg-emerald-500 flex items-center justify-center shadow-md shadow-emerald-300/40">
-              <Banknote size={24} className="text-white" />
-            </div>
-            <span className="font-bold text-emerald-400 text-base">Contant</span>
-          </button>
-
-          <button
+          />
+          <MethodeTegel
+            icon={<CreditCard size={30} strokeWidth={2} />}
+            label="Pinnen"
+            kleur="var(--accent)"
+            tint="var(--accent-tint)"
+            sneltoets="2"
             onClick={() => onKies('pin')}
-            className="flex flex-col items-center justify-center gap-3 py-8 rounded-2xl active:scale-[0.97] transition-all duration-100 min-h-[120px]"
-            style={{ backgroundColor: 'rgba(37,99,235,0.10)', border: '2px solid rgba(37,99,235,0.30)' }}
-            onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'rgba(37,99,235,0.16)')}
-            onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'rgba(37,99,235,0.10)')}
-          >
-            <div
-              className="w-12 h-12 rounded-xl flex items-center justify-center shadow-md"
-              style={{ backgroundColor: 'var(--pos-amber)' }}
-            >
-              <CreditCard size={24} style={{ color: 'var(--pos-amber-t)' }} />
-            </div>
-            <span className="font-bold text-base" style={{ color: 'var(--pos-amber)' }}>Pinnen</span>
-          </button>
+          />
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <button
+        <div className="rounded-[18px] bg-[var(--fill-3)] overflow-hidden divide-y divide-[var(--separator)]">
+          <MethodeRij
+            icon={<Split size={20} />}
+            kleur="#FF9500"
+            label="Splitsen"
+            sub="Deel contant, rest pinnen"
+            sneltoets="3"
+            onClick={() => onKies('splits')}
+          />
+          <MethodeRij
+            icon={<Gift size={20} />}
+            kleur="#AF52DE"
+            label="Cadeaubon"
+            sneltoets="4"
             onClick={() => onKies('cadeaubon')}
-            className="flex flex-col items-center justify-center gap-2 py-5 rounded-xl active:scale-[0.97] transition-all duration-100 min-h-[80px]"
-            style={{ backgroundColor: 'rgba(139,92,246,0.10)', border: '1px solid rgba(139,92,246,0.30)' }}
-            onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'rgba(139,92,246,0.16)')}
-            onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'rgba(139,92,246,0.10)')}
-          >
-            <Gift size={20} className="text-violet-400" />
-            <span className="font-semibold text-violet-400 text-sm">Cadeaubon</span>
-          </button>
-
-          <button
-            disabled
-            className="flex flex-col items-center justify-center gap-2 py-5 rounded-xl opacity-40 cursor-not-allowed min-h-[80px]"
-            style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-          >
-            <SplitSquareHorizontal size={20} style={{ color: 'var(--pos-t3)' }} />
-            <span className="font-semibold text-sm" style={{ color: 'var(--pos-t3)' }}>Splitsen</span>
-          </button>
+          />
         </div>
       </div>
-    </div>
+    </>
   )
 }
 
-// ─── cash payment ─────────────────────────────────────────────────────────────
+function MethodeRij({
+  icon, kleur, label, sub, sneltoets, onClick,
+}: { icon: React.ReactNode; kleur: string; label: string; sub?: string; sneltoets: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="w-full flex items-center gap-4 h-16 px-4 text-left hover:bg-[var(--fill-3)] active:bg-[var(--fill-2)] transition-colors"
+    >
+      <span className="w-10 h-10 rounded-[12px] grid place-items-center text-white" style={{ background: kleur }}>
+        {icon}
+      </span>
+      <span className="flex-1 min-w-0">
+        <span className="block t-headline text-[var(--label)]">{label}</span>
+        {sub && <span className="block t-footnote text-[var(--label-3)]">{sub}</span>}
+      </span>
+      <kbd className="hidden lg:inline t-caption text-[var(--label-4)]">{sneltoets}</kbd>
+      <ChevronRight size={18} className="text-[var(--label-4)]" />
+    </button>
+  )
+}
 
-const SNELBEDRAGEN = [500, 1000, 2000, 5000, 10000]
+function MethodeTegel({
+  icon, label, kleur, tint, sneltoets, onClick,
+}: { icon: React.ReactNode; label: string; kleur: string; tint: string; sneltoets: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="press relative flex flex-col items-center justify-center gap-3 h-[148px] rounded-[22px] hover:brightness-[0.98]"
+      style={{ background: tint }}
+    >
+      <span
+        className="w-[60px] h-[60px] rounded-[18px] grid place-items-center text-white"
+        style={{ background: kleur, boxShadow: `0 6px 16px color-mix(in srgb, ${kleur} 35%, transparent)` }}
+      >
+        {icon}
+      </span>
+      <span className="t-headline text-[var(--label)]">{label}</span>
+      <kbd className="hidden lg:block absolute top-3 right-4 t-caption text-[var(--label-4)]">{sneltoets}</kbd>
+    </button>
+  )
+}
+
+// ─── contant ──────────────────────────────────────────────────────────────────
+
+const BILJETTEN = [500, 1000, 2000, 5000, 10000]
 
 function ContantBetaling({
-  totaalInCents,
-  onBevestig,
-  onTerug,
+  totaalInCents, onBevestig, onTerug,
 }: {
   totaalInCents: number
   onBevestig: (betaaldCents: number) => void
   onTerug: () => void
 }) {
-  const [centsBuffer, setCentsBuffer] = useState(0)
+  const [cents, setCents] = useState(0)
 
-  function handleDigit(d: number) {
-    const next = centsBuffer * 10 + d
-    if (next > 9_999_99) return
-    setCentsBuffer(next)
-  }
+  const heeftBetaald = cents > 0
+  const wisselgeld = cents - totaalInCents
+  const kanBevestigen = cents >= totaalInCents
 
-  const heeftBetaald = centsBuffer > 0
-  const wisselgeld = heeftBetaald ? centsBuffer - totaalInCents : 0
-  const kanBevestigen = centsBuffer >= totaalInCents
+  // Alleen biljetten die het bedrag dekken zijn zinvol als snelkeuze
+  const snel = useMemo(() => {
+    const dekkend = BILJETTEN.filter((b) => b >= totaalInCents && b !== totaalInCents)
+    return dekkend.slice(0, 3)
+  }, [totaalInCents])
 
-  const NUMPAD = [1, 2, 3, 4, 5, 6, 7, 8, 9, -2, 0, -1] as const
+  useCijferToetsenbord(setCents, () => { if (kanBevestigen) onBevestig(cents) })
 
   return (
-    <div>
-      <div
-        className="flex items-center gap-3 p-5"
-        style={{ borderBottom: '1px solid var(--pos-border)' }}
-      >
-        <button
-          onClick={onTerug}
-          className="w-9 h-9 rounded-xl flex items-center justify-center transition-colors"
-          style={{ color: 'var(--pos-t3)' }}
-          onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--pos-hover)')}
-          onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'transparent')}
-        >
-          <ArrowLeft size={18} />
-        </button>
-        <div>
-          <h2 className="font-black text-lg leading-none" style={{ color: 'var(--pos-t1)' }}>Contant</h2>
-          <p className="text-sm mt-0.5" style={{ color: 'var(--pos-t3)' }}>
-            Te betalen:{' '}
-            <span className="font-bold font-mono" style={{ color: 'var(--pos-t1)' }}>{fmt(totaalInCents)}</span>
-          </p>
-        </div>
-      </div>
+    <>
+      <SheetHeader
+        leading={<TerugKnop onClick={onTerug} />}
+        title="Contant"
+        subtitle={<>Te betalen <span className="font-semibold text-[var(--label)] tabular-nums">{fmt(totaalInCents)}</span></>}
+      />
 
-      <div className="p-4 space-y-3">
-        <div className="rounded-2xl p-4 text-right" style={{ backgroundColor: 'var(--pos-panel)' }}>
-          <p className="text-xs mb-1" style={{ color: 'var(--pos-t3)' }}>Betaald bedrag</p>
-          <p className="text-4xl font-black tabular-nums font-mono" style={{ color: 'var(--pos-t1)' }}>{fmt(centsBuffer)}</p>
+      <div className="px-6 pb-6 space-y-4 overflow-y-auto">
+        {/* Ontvangen + wisselgeld: het wisselgeld is wat de kassier moet zien */}
+        <div className="grid grid-cols-2 rounded-[20px] bg-[var(--fill-3)] overflow-hidden">
+          <div className="p-4">
+            <p className="t-overline">Ontvangen</p>
+            <p className={`tabular-nums font-bold text-[30px] leading-[36px] tracking-[-0.02em] mt-1 ${heeftBetaald ? 'text-[var(--label)]' : 'text-[var(--label-4)]'}`}>
+              {fmt(cents)}
+            </p>
+          </div>
+          <div
+            className="p-4 transition-colors duration-300"
+            style={{ background: !heeftBetaald ? 'transparent' : wisselgeld >= 0 ? 'var(--green-tint)' : 'var(--red-tint)' }}
+          >
+            <p className="t-overline">{heeftBetaald && wisselgeld < 0 ? 'Nog te weinig' : 'Wisselgeld'}</p>
+            <p
+              key={heeftBetaald ? (wisselgeld >= 0 ? 'ok' : 'tekort') : 'leeg'}
+              className="anim-pop tabular-nums font-bold text-[30px] leading-[36px] tracking-[-0.02em] mt-1"
+              style={{ color: !heeftBetaald ? 'var(--label-4)' : wisselgeld >= 0 ? 'var(--green)' : 'var(--red)' }}
+            >
+              {fmt(heeftBetaald ? Math.abs(wisselgeld) : 0)}
+            </p>
+          </div>
         </div>
 
-        <div className="flex gap-2">
-          {SNELBEDRAGEN.map((c) => (
+        {/* Snelkeuze */}
+        <div className="grid grid-cols-4 gap-2">
+          <button
+            type="button"
+            onClick={() => setCents(totaalInCents)}
+            className={`press h-12 rounded-[14px] t-subhead font-semibold ${cents === totaalInCents ? 'bg-[var(--accent)] text-white' : 'bg-[var(--accent-tint)] text-[var(--accent-text)]'}`}
+          >
+            Gepast
+          </button>
+          {snel.map((c) => (
             <button
               key={c}
-              onClick={() => setCentsBuffer(c)}
-              className="flex-1 py-2.5 rounded-xl font-bold text-xs transition-all active:scale-95 font-mono"
-              style={
-                centsBuffer === c
-                  ? { backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }
-                  : { backgroundColor: 'var(--pos-card)', color: 'var(--pos-t2)' }
-              }
-              onMouseEnter={e => {
-                if (centsBuffer !== c) e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.08)'
-              }}
-              onMouseLeave={e => {
-                if (centsBuffer !== c) e.currentTarget.style.backgroundColor = 'var(--pos-card)'
-              }}
+              type="button"
+              onClick={() => setCents(c)}
+              className={`press h-12 rounded-[14px] t-subhead font-semibold tabular-nums ${cents === c ? 'bg-[var(--label)] text-[var(--surface)]' : 'bg-[var(--fill-2)] text-[var(--label)]'}`}
             >
-              {fmt(c)}
+              {fmtEuro(c / 100).replace(',00', '')}
             </button>
           ))}
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
-          {NUMPAD.map((key, i) => {
-            if (key === -2) return (
-              <button
-                key={i}
-                onClick={() => setCentsBuffer(0)}
-                className="h-14 rounded-xl font-bold text-sm active:scale-95 transition-all"
-                style={{ backgroundColor: 'rgba(200,60,60,0.12)', color: '#EF4444', border: '1px solid rgba(200,60,60,0.20)' }}
-              >
-                C
-              </button>
-            )
-            if (key === -1) return (
-              <button
-                key={i}
-                onClick={() => setCentsBuffer(Math.floor(centsBuffer / 10))}
-                className="h-14 rounded-xl active:scale-95 transition-all flex items-center justify-center"
-                style={{ backgroundColor: 'rgba(37,99,235,0.10)', color: 'var(--pos-amber)', border: '1px solid rgba(37,99,235,0.20)' }}
-              >
-                <Delete size={18} />
-              </button>
-            )
-            return (
-              <button
-                key={i}
-                onClick={() => handleDigit(key)}
-                className="h-14 rounded-xl font-bold text-lg active:scale-95 transition-all font-mono"
-                style={{ backgroundColor: 'var(--pos-card)', color: 'var(--pos-t1)', border: '1px solid var(--pos-border)' }}
-                onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--pos-hover)')}
-                onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'var(--pos-card)')}
-              >
-                {key}
-              </button>
-            )
-          })}
-        </div>
+        <CijferToetsen setCents={setCents} />
 
-        <div
-          className="rounded-2xl overflow-hidden text-sm"
-          style={{ border: '1px solid var(--pos-border)' }}
-        >
-          <div
-            className="flex justify-between px-4 py-3"
-            style={{ borderBottom: '1px solid var(--pos-border)' }}
-          >
-            <span style={{ color: 'var(--pos-t3)' }}>Te betalen</span>
-            <span className="font-semibold tabular-nums font-mono" style={{ color: 'var(--pos-t1)' }}>{fmt(totaalInCents)}</span>
-          </div>
-          <div
-            className="flex justify-between px-4 py-3"
-            style={{ borderBottom: '1px solid var(--pos-border)' }}
-          >
-            <span style={{ color: 'var(--pos-t3)' }}>Betaald</span>
-            <span className="font-semibold tabular-nums font-mono" style={{ color: 'var(--pos-t1)' }}>{fmt(centsBuffer)}</span>
-          </div>
-          <div
-            className="flex justify-between px-4 py-3"
-            style={
-              !heeftBetaald
-                ? { backgroundColor: 'var(--pos-panel)' }
-                : wisselgeld >= 0
-                ? { backgroundColor: 'rgba(16,185,129,0.10)' }
-                : { backgroundColor: 'rgba(239,68,68,0.10)' }
-            }
-          >
-            <span className="font-medium" style={{ color: 'var(--pos-t2)' }}>Wisselgeld</span>
-            <span
-              className={`font-black text-lg tabular-nums font-mono ${
-                !heeftBetaald ? '' : wisselgeld >= 0 ? 'text-emerald-400' : 'text-red-500'
-              }`}
-              style={!heeftBetaald ? { color: 'var(--pos-t3)' } : undefined}
-            >
-              {!heeftBetaald ? fmt(0) : wisselgeld >= 0 ? fmt(wisselgeld) : `– ${fmt(-wisselgeld)}`}
-            </span>
-          </div>
-        </div>
-
-        <button
-          disabled={!kanBevestigen}
-          onClick={() => onBevestig(centsBuffer)}
-          className={`w-full py-4 rounded-2xl font-black text-lg transition-all active:scale-[0.97] ${
-            kanBevestigen
-              ? 'bg-emerald-500 text-white hover:bg-emerald-600 shadow-lg shadow-emerald-300/40'
-              : 'cursor-not-allowed'
-          }`}
-          style={!kanBevestigen ? { backgroundColor: 'var(--pos-card)', color: 'var(--pos-t4)' } : undefined}
-        >
-          Betaling bevestigen
-        </button>
+        <Button variant="success" size="xl" full disabled={!kanBevestigen} onClick={() => onBevestig(cents)}>
+          <Check size={24} strokeWidth={2.6} />
+          {kanBevestigen ? 'Bevestigen' : 'Voer ontvangen bedrag in'}
+        </Button>
       </div>
+    </>
+  )
+}
+
+// ─── gedeelde cijferinvoer (bedrag in centen) ────────────────────────────────
+
+type ZetCents = (f: (c: number) => number) => void
+
+const voegCijferToe = (c: number, d: number) => {
+  const next = c * 10 + d
+  return next > 9_999_99 ? c : next
+}
+
+/** Fysiek toetsenbord: cijfers, Backspace, Delete (wissen), Enter (bevestigen) */
+function useCijferToetsenbord(setCents: ZetCents, onEnter: () => void) {
+  const enterRef = useRef(onEnter)
+  enterRef.current = onEnter
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (inVeld(e)) return
+      if (/^[0-9]$/.test(e.key)) setCents((c) => voegCijferToe(c, Number(e.key)))
+      else if (e.key === 'Backspace') setCents((c) => Math.floor(c / 10))
+      else if (e.key === 'Delete') setCents(() => 0)
+      else if (e.key === 'Enter') { e.preventDefault(); enterRef.current() }
+    }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [setCents])
+}
+
+function CijferToetsen({ setCents }: { setCents: ZetCents }) {
+  const toets = 'press h-[60px] rounded-[16px] grid place-items-center text-[26px] font-medium tabular-nums select-none'
+  return (
+    <div className="grid grid-cols-3 gap-2">
+      {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+        <button key={n} type="button" onClick={() => setCents((c) => voegCijferToe(c, n))} className={`${toets} bg-[var(--fill-3)] hover:bg-[var(--fill-2)] text-[var(--label)]`}>
+          {n}
+        </button>
+      ))}
+      <button type="button" onClick={() => setCents(() => 0)} className={`${toets} !text-[17px] !font-semibold bg-[var(--red-tint)] text-[var(--red)]`}>
+        Wis
+      </button>
+      <button type="button" onClick={() => setCents((c) => voegCijferToe(c, 0))} className={`${toets} bg-[var(--fill-3)] hover:bg-[var(--fill-2)] text-[var(--label)]`}>
+        0
+      </button>
+      <button type="button" aria-label="Laatste cijfer wissen" onClick={() => setCents((c) => Math.floor(c / 10))} className={`${toets} bg-[var(--fill-3)] hover:bg-[var(--fill-2)] text-[var(--label-2)]`}>
+        <Delete size={24} />
+      </button>
     </div>
   )
 }
 
-// ─── Mollie terminal betaling ─────────────────────────────────────────────────
+// ─── splitsen: deel contant, rest pinnen ─────────────────────────────────────
+
+function SplitsBetaling({
+  totaalInCents, contantCents, setContantCents, onVerder, onTerug,
+}: {
+  totaalInCents: number
+  contantCents: number
+  setContantCents: ZetCents
+  onVerder: () => void
+  onTerug: () => void
+}) {
+  const rest = totaalInCents - contantCents
+  const geldig = contantCents > 0 && contantCents < totaalInCents
+  const teVeel = contantCents >= totaalInCents
+
+  // Snelkeuze: ronde bedragen onder het totaal, plus de helft
+  const snel = useMemo(() => {
+    const opties = new Set<number>()
+    const helft = Math.round(totaalInCents / 2 / 100) * 100
+    if (helft > 0 && helft < totaalInCents) opties.add(helft)
+    for (const b of [500, 1000, 2000, 5000]) if (b < totaalInCents) opties.add(b)
+    return [...opties].sort((a, b) => a - b).slice(-4)
+  }, [totaalInCents])
+
+  useCijferToetsenbord(setContantCents, () => { if (geldig) onVerder() })
+
+  return (
+    <>
+      <SheetHeader
+        leading={<TerugKnop onClick={onTerug} />}
+        title="Splitsen"
+        subtitle={<>Te betalen <span className="font-semibold text-[var(--label)] tabular-nums">{fmt(totaalInCents)}</span></>}
+      />
+
+      <div className="px-6 pb-6 space-y-4 overflow-y-auto">
+        <div className="grid grid-cols-2 rounded-[20px] bg-[var(--fill-3)] overflow-hidden">
+          <div className="p-4" style={{ background: contantCents > 0 ? 'var(--green-tint)' : 'transparent' }}>
+            <p className="t-overline flex items-center gap-1.5"><Banknote size={13} /> Contant</p>
+            <p className={`tabular-nums font-bold text-[30px] leading-[36px] tracking-[-0.02em] mt-1 ${contantCents > 0 ? 'text-[var(--green)]' : 'text-[var(--label-4)]'}`}>
+              {fmt(contantCents)}
+            </p>
+          </div>
+          <div className="p-4" style={{ background: geldig ? 'var(--accent-tint)' : 'transparent' }}>
+            <p className="t-overline flex items-center gap-1.5"><CreditCard size={13} /> Rest pinnen</p>
+            <p className={`tabular-nums font-bold text-[30px] leading-[36px] tracking-[-0.02em] mt-1 ${geldig ? 'text-[var(--accent-text)]' : 'text-[var(--label-4)]'}`}>
+              {fmt(Math.max(0, rest))}
+            </p>
+          </div>
+        </div>
+
+        {snel.length > 0 && (
+          <div className="grid grid-cols-4 gap-2">
+            {snel.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setContantCents(() => c)}
+                className={`press h-12 rounded-[14px] t-subhead font-semibold tabular-nums ${contantCents === c ? 'bg-[var(--label)] text-[var(--surface)]' : 'bg-[var(--fill-2)] text-[var(--label)]'}`}
+              >
+                {fmtEuro(c / 100).replace(',00', '')}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <CijferToetsen setCents={setContantCents} />
+
+        {teVeel && (
+          <p className="t-footnote text-center text-[var(--red)] -mb-1">
+            Contant dekt het hele bedrag — kies dan gewoon Contant.
+          </p>
+        )}
+        <Button variant="primary" size="xl" full disabled={!geldig} onClick={onVerder}>
+          <CreditCard size={22} />
+          {geldig ? <>Rest pinnen <span className="tabular-nums">{fmt(rest)}</span></> : 'Voer het contante deel in'}
+        </Button>
+      </div>
+    </>
+  )
+}
+
+// ─── Mollie terminal ──────────────────────────────────────────────────────────
+
+const IS_TEST_MODUS = import.meta.env.VITE_MOLLIE_TEST_MODE === 'true'
 
 function TerminalBetaling({
-  totaalInCents,
-  label,
-  onGeslaagd,
-  onTerug,
+  totaalInCents, label, notitie, onGeslaagd, onTerug,
 }: {
   totaalInCents: number
   label: string
+  /** Extra regel onder het bedrag, bijv. "Contant al ontvangen: € 10,00" */
+  notitie?: React.ReactNode
   onGeslaagd: () => void
   onTerug: () => void
 }) {
   const {
-    status, foutmelding, terminals, changePaymentStateUrl,
-    laadTerminals, startBetaling, simuleer, annuleer, opnieuw,
+    status, foutmelding, terminals, testUrl, verbindingWeg, betalingId,
+    geslagenTerminalId,
+    laadTerminals, startBetaling, annuleer, opnieuw,
   } = useMollieTerminal()
+  const [bevestigHandmatig, setBevestigHandmatig] = useState(false)
 
-  // Laad terminals bij mount; herlaad wanneer opnieuw() naar idle terugkeert
+  // Opgeslagen terminal → direct starten; anders terminals laden om te kiezen
   useEffect(() => {
-    if (status === 'idle') laadTerminals()
+    if (status !== 'idle') return
+    if (geslagenTerminalId) void startBetaling(totaalInCents, geslagenTerminalId)
+    else void laadTerminals()
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status])
 
-  // Meld succes aan bovenliggende component
   useEffect(() => {
     if (status === 'geslaagd') onGeslaagd()
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -338,228 +451,181 @@ function TerminalBetaling({
     idle:             'Opstarten…',
     terminals_laden:  'Terminals zoeken…',
     terminal_kiezen:  'Kies een betaalterminal',
-    betaling_starten: 'Betaling aanmaken…',
-    wachten:          'Wacht op betaling op terminal',
+    betaling_starten: 'Bedrag naar terminal sturen…',
+    wachten:          'Wacht op de klant',
+    annuleren:        'Annuleren op terminal…',
     geslaagd:         'Betaling geslaagd',
     mislukt:          'Betaling mislukt',
-    fout:             'Fout',
+    fout:             'Geen verbinding met betaalsysteem',
   }
 
-  const isLaden   = ['idle', 'terminals_laden', 'betaling_starten'].includes(status)
+  const isLaden   = ['idle', 'terminals_laden', 'betaling_starten', 'annuleren'].includes(status)
   const isWachten = status === 'wachten'
   const isFout    = status === 'mislukt' || status === 'fout'
-  const isBezig   = isLaden || isWachten
+  // Terug mag alleen als er geen betaling op de terminal kan staan
+  const magTerug  = !betalingId && (status === 'terminal_kiezen' || status === 'fout' || status === 'terminals_laden')
 
-  // Determine status card styles
-  const statusCardStyle: React.CSSProperties = (() => {
-    if (status === 'geslaagd') return { backgroundColor: 'rgba(16,185,129,0.10)', border: '1px solid rgba(16,185,129,0.30)' }
-    if (isFout)               return { backgroundColor: 'rgba(239,68,68,0.10)', border: '1px solid rgba(239,68,68,0.30)' }
-    if (isWachten)            return { backgroundColor: 'rgba(37,99,235,0.08)', border: '1px solid rgba(37,99,235,0.25)' }
-    return { backgroundColor: 'var(--pos-panel)', border: '1px solid var(--pos-border)' }
-  })()
+  async function annuleren() {
+    const gestopt = await annuleer()
+    if (gestopt) onTerug()
+  }
 
-  const statusTextColor = (() => {
-    if (status === 'geslaagd') return 'text-emerald-400'
-    if (isFout)               return 'text-red-400'
-    if (isWachten)            return ''
-    return ''
-  })()
+  const kleur = status === 'geslaagd' ? 'var(--green-bright)' : isFout ? 'var(--red-bright)' : 'var(--accent)'
 
   return (
-    <div>
-      {/* Header */}
-      <div
-        className="flex items-center gap-3 p-5"
-        style={{ borderBottom: '1px solid var(--pos-border)' }}
-      >
-        <button
-          onClick={() => { annuleer(); onTerug() }}
-          disabled={isBezig && status !== 'wachten'}
-          className="w-9 h-9 rounded-xl flex items-center justify-center transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
-          style={{ color: 'var(--pos-t3)' }}
-          onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--pos-hover)')}
-          onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'transparent')}
-        >
-          <ArrowLeft size={18} />
-        </button>
-        <h2 className="font-black text-lg" style={{ color: 'var(--pos-t1)' }}>{label}</h2>
-      </div>
+    <>
+      <SheetHeader leading={<TerugKnop onClick={onTerug} disabled={!magTerug} />} title={label} />
 
-      <div className="p-6 flex flex-col items-center gap-6">
-
-        {/* Bedrag */}
-        <div className="text-center">
-          <p className="text-sm mb-1" style={{ color: 'var(--pos-t3)' }}>Te betalen</p>
-          <p className="text-5xl font-black tabular-nums font-mono" style={{ color: 'var(--pos-t1)' }}>
-            {fmt(totaalInCents)}
-          </p>
+      <div className="px-6 pb-6 flex flex-col items-center gap-6 overflow-y-auto">
+        <div className="flex flex-col items-center">
+          <Bedrag label="Te betalen" cents={totaalInCents} />
+          {notitie && <p className="t-subhead text-[var(--label-2)] mt-2 px-3 py-1.5 rounded-full bg-[var(--green-tint)]">{notitie}</p>}
         </div>
 
-        {/* Terminal selectie */}
-        {status === 'terminal_kiezen' && (
-          <div className="w-full space-y-2">
-            <p className="text-sm font-semibold mb-3" style={{ color: 'var(--pos-t3)' }}>
-              Selecteer betaalterminal
-            </p>
-            {terminals.length === 0 ? (
-              <div className="text-center py-8 text-sm" style={{ color: 'var(--pos-t3)' }}>
-                Geen terminals gevonden
+        {bevestigHandmatig ? (
+          <div className="anim-rise w-full space-y-3">
+            <div className="rounded-[18px] p-4 bg-[var(--orange-tint)]">
+              <p className="t-headline text-[var(--label)] flex items-center gap-2">
+                <AlertTriangle size={18} className="text-[var(--orange)]" /> Handmatig als betaald boeken?
+              </p>
+              <p className="t-subhead text-[var(--label-2)] mt-1.5">
+                Doe dit alleen als de terminal <b>betaling geslaagd</b> toont, of als de klant
+                los op de terminal heeft betaald.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Button size="lg" onClick={() => setBevestigHandmatig(false)}>Nee</Button>
+              <Button size="lg" variant="success" onClick={onGeslaagd}>
+                <Check size={20} strokeWidth={2.6} /> Ja, betaald
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {status === 'terminal_kiezen' ? (
+              <div className="anim-rise w-full">
+                <p className="t-overline px-1 mb-2">Betaalterminal</p>
+                {terminals.length === 0 ? (
+                  <div className="rounded-[18px] bg-[var(--fill-3)] py-8 text-center t-subhead text-[var(--label-3)]">
+                    Geen terminals gevonden
+                  </div>
+                ) : (
+                  <div className="rounded-[18px] bg-[var(--fill-3)] overflow-hidden divide-y divide-[var(--separator)]">
+                    {terminals.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => void startBetaling(totaalInCents, t.id)}
+                        className="w-full flex items-center gap-3 px-4 h-[68px] text-left hover:bg-[var(--fill-3)] active:bg-[var(--fill-2)] transition-colors"
+                      >
+                        <span className="w-10 h-10 rounded-[12px] grid place-items-center bg-[var(--accent)] text-white">
+                          <CreditCard size={19} />
+                        </span>
+                        <span className="flex-1 min-w-0">
+                          <span className="block t-headline text-[var(--label)] truncate">{t.description || t.brand || 'Terminal'}</span>
+                          <span className="block t-footnote text-[var(--label-3)] truncate">{t.model ? `${t.model} · ` : ''}{t.id}</span>
+                        </span>
+                        <ChevronRight size={18} className="text-[var(--label-4)]" />
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
-              terminals.map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => startBetaling(totaalInCents, t.id)}
-                  className="w-full flex items-center gap-3 p-4 rounded-2xl active:scale-[0.98] transition-all text-left"
-                  style={{ border: '2px solid var(--pos-border)' }}
-                  onMouseEnter={e => {
-                    e.currentTarget.style.borderColor = 'rgba(37,99,235,0.25)'
-                    e.currentTarget.style.backgroundColor = 'rgba(37,99,235,0.08)'
-                  }}
-                  onMouseLeave={e => {
-                    e.currentTarget.style.borderColor = 'var(--pos-border)'
-                    e.currentTarget.style.backgroundColor = 'transparent'
-                  }}
-                >
-                  <div
-                    className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-                    style={{ backgroundColor: 'var(--pos-amber)' }}
+              <div className="w-full flex flex-col items-center text-center">
+                {/* Status-icoon met ademende ring tijdens wachten */}
+                <div className="relative w-[88px] h-[88px] grid place-items-center">
+                  {isWachten && (
+                    <span className="absolute inset-0 rounded-full animate-ping" style={{ background: 'var(--accent-tint-2)', animationDuration: '1.8s' }} />
+                  )}
+                  <span
+                    key={status}
+                    className="anim-pop relative w-[72px] h-[72px] rounded-full grid place-items-center text-white"
+                    style={{ background: isLaden ? 'var(--fill)' : kleur }}
                   >
-                    <CreditCard size={18} style={{ color: 'var(--pos-amber-t)' }} />
-                  </div>
-                  <div>
-                    <p className="font-bold text-sm" style={{ color: 'var(--pos-t1)' }}>
-                      {t.description || t.brand || 'Terminal'}
-                    </p>
-                    <p className="text-xs" style={{ color: 'var(--pos-t3)' }}>
-                      {t.model ? `${t.model} · ` : ''}{t.id}
-                    </p>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-        )}
+                    {status === 'geslaagd' && <Check size={36} strokeWidth={2.8} />}
+                    {isFout && (status === 'fout' ? <WifiOff size={32} /> : <X size={36} strokeWidth={2.8} />)}
+                    {isLaden && <Loader2 size={30} className="animate-spin text-[var(--label-2)]" />}
+                    {isWachten && <CreditCard size={32} />}
+                  </span>
+                </div>
 
-        {/* Status kaart — zichtbaar bij alle statussen behalve terminal_kiezen */}
-        {status !== 'terminal_kiezen' && (
-          <div
-            className="w-full rounded-2xl p-5 text-center transition-colors"
-            style={statusCardStyle}
-          >
-            <div className="flex items-center justify-center gap-2 mb-1">
-              {status === 'geslaagd' && <CheckCircle2 size={20} className="text-emerald-500" />}
-              {isFout               && <WifiOff size={20} className="text-red-500" />}
-              {isLaden              && <Loader2 size={20} className="animate-spin" style={{ color: 'var(--pos-t2)' }} />}
-              {isWachten            && <CreditCard size={20} style={{ color: 'var(--pos-amber)' }} />}
-              <p
-                className={`font-bold text-base ${statusTextColor}`}
-                style={isWachten ? { color: 'var(--pos-amber)' } : !statusTextColor ? { color: 'var(--pos-t2)' } : undefined}
-              >
-                {statusLabel[status]}
-              </p>
-            </div>
-            {foutmelding && (
-              <p className="text-xs text-red-400 mt-2 leading-snug">{foutmelding}</p>
+                <p className="t-title2 mt-4" style={{ color: isFout ? 'var(--red)' : status === 'geslaagd' ? 'var(--green)' : 'var(--label)' }}>
+                  {statusLabel[status]}
+                </p>
+                {isWachten && <p className="t-callout text-[var(--label-2)] mt-1">Vraag de klant de kaart aan te bieden</p>}
+                {foutmelding && <p className="t-subhead text-[var(--red)] mt-2 max-w-sm">{foutmelding}</p>}
+                {isWachten && verbindingWeg && (
+                  <p className="t-footnote mt-3 px-3 py-2 rounded-[10px] bg-[var(--orange-tint)] text-[var(--orange)] font-medium">
+                    Verbinding hapert — status wordt opnieuw opgevraagd. Kijk ook op de terminal.
+                  </p>
+                )}
+                {IS_TEST_MODUS && testUrl && isWachten && (
+                  <a href={testUrl} target="_blank" rel="noreferrer" className="t-footnote mt-3 underline text-[var(--accent-text)]">
+                    Testmodus: betaalstatus wijzigen
+                  </a>
+                )}
+              </div>
             )}
+
             {isWachten && (
-              <p className="text-sm mt-1" style={{ color: 'var(--pos-amber)' }}>
-                Vraag de klant de kaart aan te bieden
-              </p>
+              <Button size="lg" full variant="destructive-tinted" onClick={() => void annuleren()}>
+                <X size={20} strokeWidth={2.4} /> Annuleren
+              </Button>
             )}
-          </div>
-        )}
 
-        {/* Testmodus simulatieknoppen — alleen bij wachten + changePaymentStateUrl aanwezig */}
-        {isWachten && changePaymentStateUrl && (
-          <div className="w-full space-y-2">
-            <p className="text-xs font-semibold text-blue-500 text-center uppercase tracking-wide">
-              Testmodus — simuleer betaling
-            </p>
-            <div className="grid grid-cols-2 gap-2">
+            {isFout && (
+              <div className="grid grid-cols-2 gap-3 w-full">
+                <Button size="lg" onClick={() => { opnieuw(); onTerug() }}>
+                  <ChevronLeft size={20} /> Andere methode
+                </Button>
+                <Button size="lg" variant="primary" onClick={opnieuw}>
+                  <RotateCw size={18} /> Opnieuw
+                </Button>
+              </div>
+            )}
+
+            {/* Vangnet: altijd mogelijk zodra er iets misgaat of we wachten */}
+            {(isWachten || isFout) && (
               <button
-                onClick={() => simuleer('paid')}
-                className="flex items-center justify-center gap-2 py-3 rounded-xl font-semibold text-sm active:scale-95 transition-all"
-                style={{
-                  backgroundColor: 'rgba(16,185,129,0.10)',
-                  color: '#34D399',
-                  border: '1px solid rgba(16,185,129,0.30)',
-                }}
-                onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'rgba(16,185,129,0.16)')}
-                onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'rgba(16,185,129,0.10)')}
+                type="button"
+                onClick={() => setBevestigHandmatig(true)}
+                className="t-subhead font-medium text-[var(--accent-text)] hover:underline -mt-2"
               >
-                <CheckCircle2 size={16} /> Betaling geslaagd
+                Terminal zegt betaald? Handmatig afronden
               </button>
-              <button
-                onClick={() => simuleer('failed')}
-                className="flex items-center justify-center gap-2 py-3 rounded-xl font-semibold text-sm active:scale-95 transition-all"
-                style={{
-                  backgroundColor: 'rgba(239,68,68,0.10)',
-                  color: '#F87171',
-                  border: '1px solid rgba(239,68,68,0.30)',
-                }}
-                onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.16)')}
-                onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.10)')}
-              >
-                <XCircle size={16} /> Betaling geweigerd
-              </button>
-            </div>
-          </div>
+            )}
+          </>
         )}
-
-        {/* Annuleer — zichtbaar bij wachten (zonder testmodus simulatieknoppen) */}
-        {isWachten && !changePaymentStateUrl && (
-          <button
-            onClick={() => { annuleer(); onTerug() }}
-            className="w-full flex items-center justify-center gap-2 py-4 rounded-2xl font-bold text-base active:scale-[0.97] transition-all"
-            style={{ backgroundColor: 'var(--pos-card)', color: 'var(--pos-t2)', border: '1px solid var(--pos-border)' }}
-            onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--pos-hover)')}
-            onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'var(--pos-card)')}
-          >
-            <XCircle size={18} /> Annuleren
-          </button>
-        )}
-
-        {/* Fout — terug + opnieuw */}
-        {isFout && (
-          <div className="grid grid-cols-2 gap-3 w-full">
-            <button
-              onClick={() => { annuleer(); onTerug() }}
-              className="flex items-center justify-center gap-2 py-4 rounded-2xl font-bold text-base active:scale-[0.97] transition-all"
-              style={{ backgroundColor: 'var(--pos-card)', color: 'var(--pos-t2)', border: '1px solid var(--pos-border)' }}
-              onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--pos-hover)')}
-              onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'var(--pos-card)')}
-            >
-              <ArrowLeft size={18} /> Terug
-            </button>
-            <button
-              onClick={opnieuw}
-              className="flex items-center justify-center gap-2 py-4 rounded-2xl font-bold text-base active:scale-[0.97] transition-all"
-              style={{ backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }}
-              onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--pos-amber-h)')}
-              onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'var(--pos-amber)')}
-            >
-              <Loader2 size={18} /> Opnieuw
-            </button>
-          </div>
-        )}
-
       </div>
-    </div>
+    </>
   )
 }
 
-// ─── receipt screen with countdown + yes/no print ────────────────────────────
+// ─── bon: geslaagd + afdrukken met aftelring ─────────────────────────────────
 
 const COUNTDOWN_SECONDEN = 10
 
-function BonScherm({ bon, onSluiten }: { bon: BonData; onSluiten: () => void }) {
+export type KeukenStatus = { soort: 'geen' } | { soort: 'bezig' } | { soort: 'ok' } | { soort: 'fout'; fout: string }
+
+function BonScherm({
+  bon, keuken, onKeukenOpnieuw, onSluiten,
+}: {
+  bon: BonData
+  keuken: KeukenStatus
+  onKeukenOpnieuw: () => void
+  onSluiten: () => void
+}) {
   const [countdown, setCountdown] = useState(COUNTDOWN_SECONDEN)
+  const [klantbonBezig, setKlantbonBezig] = useState(false)
   const onSluitenRef = useRef(onSluiten)
   useEffect(() => { onSluitenRef.current = onSluiten })
 
-  // countdown timer — auto-close when it hits 0
+  // Aftellen — sluit automatisch bij 0. Gepauzeerd zolang de keukenbon mislukt
+  // is: dat moet de kassier gezien (en opgelost) hebben.
+  const keukenFout = keuken.soort === 'fout'
   useEffect(() => {
+    if (keukenFout) return
     const interval = setInterval(() => {
       setCountdown((c) => {
         if (c <= 1) {
@@ -571,93 +637,119 @@ function BonScherm({ bon, onSluiten }: { bon: BonData; onSluiten: () => void }) 
       })
     }, 1000)
     return () => clearInterval(interval)
-  }, [])
+  }, [keukenFout])
 
-  function afdrukkenEnSluiten() {
-    window.print()
-    setTimeout(() => onSluitenRef.current(), 400)
+  const afdrukkenRef = useRef<() => void>(() => {})
+  afdrukkenRef.current = async () => {
+    if (klantbonBezig) return
+    if (!kanPrinten()) {
+      window.print()
+      setTimeout(() => onSluitenRef.current(), 400)
+      return
+    }
+    setKlantbonBezig(true)
+    const r = await printKlantbon(bon)
+    setKlantbonBezig(false)
+    if (!r.ok) toonMelding(`Klantbon niet geprint: ${r.fout ?? 'onbekende fout'}`, 'fout')
+    if (keuken.soort !== 'fout') onSluitenRef.current()
   }
 
-  // SVG countdown ring
-  const R = 16
-  const circ = 2 * Math.PI * R
-  const progress = (countdown / COUNTDOWN_SECONDEN) * circ
+  // Enter = afdrukken, Escape = niet afdrukken
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.key === 'Enter') { e.preventDefault(); void afdrukkenRef.current() }
+      else if (e.key === 'Escape') onSluitenRef.current()
+    }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [])
+
+  const R = 15
+  const omtrek = 2 * Math.PI * R
+  const voortgang = (countdown / COUNTDOWN_SECONDEN) * omtrek
+  const wissel = bon.wisselgeldCents ?? 0
 
   return (
-    <div>
-      {/* Header */}
-      <div
-        className="flex items-center justify-between p-5"
-        style={{ borderBottom: '1px solid var(--pos-border)' }}
-      >
-        <div className="flex items-center gap-2.5">
-          <CheckCircle2 size={20} className="text-emerald-500 shrink-0" />
-          <div>
-            <h2 className="font-black text-base leading-tight" style={{ color: 'var(--pos-t1)' }}>
-              Betaling geslaagd
-            </h2>
-            <p className="text-xs mt-0.5" style={{ color: 'var(--pos-t3)' }}>
-              Bon afdrukken voor de klant?
-            </p>
-          </div>
+    <>
+      <div className="px-6 pt-8 pb-4 flex flex-col items-center text-center shrink-0">
+        <span className="anim-pop w-[76px] h-[76px] rounded-full grid place-items-center text-white bg-[var(--green-bright)]" style={{ boxShadow: '0 10px 28px rgba(52,199,89,0.35)' }}>
+          <Check size={40} strokeWidth={3} />
+        </span>
+        <h2 className="t-title mt-4 text-[var(--label)]">Betaald</h2>
+        <p className="t-callout text-[var(--label-3)] tabular-nums mt-0.5">{fmtEuro(bon.totaalNaKorting)}</p>
+
+        <div className="mt-4 w-full grid gap-2.5" style={{ gridTemplateColumns: wissel > 0 ? '1fr 1fr' : '1fr' }}>
+          {bon.bestelnummer != null && (
+            <div className="anim-rise rounded-[18px] bg-[var(--fill-3)] py-3">
+              <p className="t-overline">Bestelnummer · {bon.bestelType === 'hier' ? 'Hier eten' : 'Afhalen'}</p>
+              <p className="tabular-nums font-bold text-[40px] leading-[46px] tracking-[-0.03em] text-[var(--label)]">{bon.bestelnummer}</p>
+            </div>
+          )}
+          {wissel > 0 && (
+            <div className="anim-rise rounded-[18px] bg-[var(--green-tint)] py-3">
+              <p className="t-overline">Wisselgeld teruggeven</p>
+              <p className="tabular-nums font-bold text-[40px] leading-[46px] tracking-[-0.03em] text-[var(--green)]">{fmt(wissel)}</p>
+            </div>
+          )}
         </div>
 
-        {/* Countdown ring */}
-        <svg width="44" height="44" viewBox="0 0 44 44" className="shrink-0">
-          <circle cx="22" cy="22" r={R} fill="none" stroke="var(--pos-border)" strokeWidth="3" />
-          <circle
-            cx="22" cy="22" r={R}
-            fill="none"
-            stroke="var(--pos-amber)"
-            strokeWidth="3"
-            strokeDasharray={`${progress} ${circ}`}
-            strokeLinecap="round"
-            transform="rotate(-90 22 22)"
-            className="transition-all duration-1000"
-          />
-          <text x="22" y="22" textAnchor="middle" dominantBaseline="middle"
-            fontSize="13" fontWeight="bold" fill="var(--pos-t2)">
-            {countdown}
-          </text>
-        </svg>
+        {keuken.soort !== 'geen' && (
+          <div
+            className="anim-rise mt-2.5 w-full flex items-center gap-3 rounded-[16px] px-4 py-3 text-left"
+            style={{ background: keuken.soort === 'fout' ? 'var(--orange-tint)' : 'var(--fill-3)' }}
+          >
+            <span
+              className="w-9 h-9 rounded-full grid place-items-center text-white shrink-0"
+              style={{ background: keuken.soort === 'fout' ? 'var(--orange)' : keuken.soort === 'ok' ? 'var(--green-bright)' : 'var(--fill)' }}
+            >
+              {keuken.soort === 'bezig' ? <Loader2 size={17} className="animate-spin text-[var(--label-2)]" /> : keuken.soort === 'ok' ? <Check size={18} strokeWidth={2.8} /> : <ChefHat size={18} />}
+            </span>
+            <span className="flex-1 min-w-0">
+              <span className="block t-subhead font-semibold text-[var(--label)]">
+                {keuken.soort === 'bezig' ? 'Keukenbon printen…' : keuken.soort === 'ok' ? 'Keukenbon geprint' : 'Keukenbon niet geprint'}
+              </span>
+              {keuken.soort === 'fout' && <span className="block t-footnote text-[var(--label-2)] truncate">{keuken.fout}</span>}
+            </span>
+            {keuken.soort === 'fout' && (
+              <Button size="sm" variant="primary" onClick={onKeukenOpnieuw}><RotateCw size={14} /> Opnieuw</Button>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Receipt preview (compact, scrollable) */}
-      <div className="overflow-y-auto max-h-[40vh] p-4">
-        <div
-          className="rounded-2xl p-4"
-          style={{ backgroundColor: 'var(--pos-panel)', border: '1px solid var(--pos-border)' }}
-        >
+      <div className="flex-1 min-h-0 overflow-y-auto scroll-thin px-6">
+        <div className="rounded-[16px] bg-white p-4 border border-[var(--separator)] max-h-[30vh] overflow-y-auto scroll-thin">
           <BonView bon={bon} />
         </div>
       </div>
 
-      {/* Ja / Nee */}
-      <div
-        className="p-4 grid grid-cols-2 gap-3"
-        style={{ borderTop: '1px solid var(--pos-border)' }}
-      >
-        <button
-          onClick={onSluiten}
-          className="flex items-center justify-center gap-2 py-4 rounded-2xl font-black text-base active:scale-[0.97] transition-all"
-          style={{ backgroundColor: 'var(--pos-card)', color: 'var(--pos-t2)' }}
-          onMouseEnter={e => (e.currentTarget.style.backgroundColor = 'var(--pos-hover)')}
-          onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'var(--pos-card)')}
-        >
-          <XCircle size={20} /> Nee
-        </button>
-        <button
-          onClick={afdrukkenEnSluiten}
-          className="flex items-center justify-center gap-2 py-4 rounded-2xl font-black text-base bg-emerald-500 text-white hover:bg-emerald-600 shadow-lg shadow-emerald-300/40 active:scale-[0.97] transition-all"
-        >
-          <Printer size={20} /> Ja, afdrukken
-        </button>
+      <div className="p-6 pt-4 shrink-0">
+        <div className="flex items-center justify-center gap-2 mb-3 t-subhead text-[var(--label-3)]">
+          {!keukenFout && (
+            <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden>
+              <circle cx="17" cy="17" r={R} fill="none" stroke="var(--fill)" strokeWidth="3" />
+              <circle
+                cx="17" cy="17" r={R} fill="none" stroke="var(--accent)" strokeWidth="3"
+                strokeDasharray={`${voortgang} ${omtrek}`} strokeLinecap="round" transform="rotate(-90 17 17)"
+                style={{ transition: 'stroke-dasharray 1s linear' }}
+              />
+              <text x="17" y="17" textAnchor="middle" dominantBaseline="central" fontSize="12" fontWeight="600" fill="var(--label-2)">{countdown}</text>
+            </svg>
+          )}
+          Bon afdrukken voor de klant?
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Button size="xl" onClick={onSluiten}>{keukenFout ? 'Sluiten' : 'Nee'}</Button>
+          <Button size="xl" variant="primary" disabled={klantbonBezig} onClick={() => void afdrukkenRef.current()}>
+            {klantbonBezig ? <Loader2 size={22} className="animate-spin" /> : <Printer size={22} />} Afdrukken
+          </Button>
+        </div>
       </div>
-    </div>
+    </>
   )
 }
 
-// ─── main modal ───────────────────────────────────────────────────────────────
+// ─── hoofdmodal ───────────────────────────────────────────────────────────────
 
 export function BetalingModal() {
   const { isOpen, sluitModal } = useBetalingStore()
@@ -669,6 +761,9 @@ export function BetalingModal() {
 
   const [scherm, setScherm] = useState<Scherm>('methode')
   const [bonData, setBonData] = useState<BonData | null>(null)
+  const [splitsContant, setSplitsContant] = useState(0)
+  const [keuken, setKeuken] = useState<KeukenStatus>({ soort: 'geen' })
+  const keukenDataRef = useRef<KeukenbonData | null>(null)
 
   const totaalBedrag = totaal()
 
@@ -679,16 +774,47 @@ export function BetalingModal() {
 
   const nettoBedrag = Math.max(0, totaalBedrag - kortingBedrag)
   const nettoInCents = Math.round(nettoBedrag * 100)
+  const geboektRef = useRef(false)
 
   if (!isOpen) return null
 
   function sluiten() {
+    geboektRef.current = false
+    keukenDataRef.current = null
     setScherm('methode')
     setBonData(null)
+    setSplitsContant(0)
+    setKeuken({ soort: 'geen' })
     sluitModal()
   }
 
-  function slaagBetaling(methode: Betaalmethode, betaaldCents?: number) {
+  /** Keukenbon printen; mislukt het, dan blijft hij op het bonscherm staan met "Opnieuw" */
+  function keukenPrinten() {
+    const data = keukenDataRef.current
+    if (!data) return
+    setKeuken({ soort: 'bezig' })
+    void printKeukenbon(data).then((r) => {
+      // Modal intussen gesloten of een volgende bestelling: niets meer bijwerken
+      if (keukenDataRef.current !== data) {
+        if (!r.ok) toonMelding(`Keukenbon nr. ${data.bestelnummer} niet geprint: ${r.fout ?? 'onbekende fout'}`, 'fout')
+        return
+      }
+      setKeuken(r.ok ? { soort: 'ok' } : { soort: 'fout', fout: r.fout ?? 'Onbekende printerfout' })
+    })
+  }
+
+  function slaagBetaling(
+    methode: Betaalmethode,
+    opties: { betaaldCents?: number; contantCents?: number; pinCents?: number } = {},
+  ) {
+    const { betaaldCents, contantCents, pinCents } = opties
+    // Nooit twee keer boeken (bijv. dubbele tik of status + handmatig tegelijk)
+    if (geboektRef.current || items.length === 0) return
+    geboektRef.current = true
+    const bestelnummer = volgendBestelnummer()
+    const bestelType = useCartStore.getState().bestelType
+    const naarKeuken = heeftKeukenbon(items)
+    const keukenRegels = naarKeuken ? keukenRegelsUitCart(items) : []
     const btwTotaal = items.reduce((sum, item) => {
       const bruto = item.product.prijs * item.aantal
       const factor = item.product.btw / 100
@@ -709,11 +835,22 @@ export function BetalingModal() {
       const eenheidsprijs = item.aantal > 0
         ? parseFloat((nettoLijn / item.aantal).toFixed(4))
         : item.product.prijs
+
+      // Bouw sub-regels voor variatie en extras (alleen voor weergave op de bon)
+      const subRegels: { naam: string; prijs: number }[] = []
+      if (item.geselecteerdeVariatie) {
+        subRegels.push({ naam: item.geselecteerdeVariatie.naam, prijs: item.geselecteerdeVariatie.prijs })
+      }
+      for (const e of item.geselecteerdeExtras ?? []) {
+        subRegels.push({ naam: `+ ${e.naam}`, prijs: e.meerprijs })
+      }
+
       return {
         naam: item.product.naam,
         categorie: item.product.categorie ?? 'Overig',
         aantal: item.aantal,
         prijs: eenheidsprijs,
+        ...(subRegels.length > 0 ? { subRegels } : {}),
       }
     })
 
@@ -729,10 +866,33 @@ export function BetalingModal() {
       employeeId: activeMedewerkerId ?? undefined,
       betaaldCents: betaaldCents,
       wisselgeldCents: betaaldCents != null ? betaaldCents - nettoInCents : undefined,
+      bestelnummer,
+      bestelType,
+      contantCents,
+      pinCents,
     }
 
+    // Eerst boeken (outbox), dan pas printen: een printer mag een verkoop nooit tegenhouden
     voegTransactieToe(transactie)
     leegmaken()
+
+    const s = useInstellingenStore.getState()
+    if (kanPrinten() && s.kassaladeAuto && (methode === 'contant' || (methode === 'gesplitst' && (contantCents ?? 0) > 0))) {
+      void openLade().then((r) => { if (!r.ok) toonMelding(`Kassalade niet geopend: ${r.fout ?? 'printerfout'}`, 'fout') })
+    }
+    if (naarKeuken && kanPrinten()) {
+      keukenDataRef.current = {
+        bestelnummer,
+        bestelType,
+        tijdstip: transactie.tijdstip,
+        medewerker: transactie.medewerker,
+        regels: keukenRegels,
+      }
+      keukenPrinten()
+    } else if (naarKeuken) {
+      // Wel keukenproducten, maar (nog) geen printer ingesteld op deze kassa
+      setKeuken({ soort: 'fout', fout: 'Geen bonprinter ingesteld (Instellingen → Kassa & betalen)' })
+    }
 
     const bon: BonData = {
       transactieId: transactie.id,
@@ -748,32 +908,28 @@ export function BetalingModal() {
         betaaldCents != null ? betaaldCents - nettoInCents : undefined,
       // Only show first name on the receipt
       medewerker: activeMedewerker?.naam.split(' ')[0],
+      bestelnummer,
+      bestelType,
+      contantCents,
+      pinCents,
     }
 
     setBonData(bon)
     setScherm('bon')
   }
 
+  // Alleen op het keuzescherm sluiten klik-ernaast en Escape: tijdens pinnen zou
+  // dat de betaling uit beeld halen terwijl de terminal nog wacht.
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={scherm !== 'bon' ? sluiten : undefined} />
-
-      <div
-        className="relative w-full sm:max-w-md sm:rounded-3xl rounded-t-3xl shadow-2xl overflow-hidden max-h-[95dvh] overflow-y-auto"
-        style={{ backgroundColor: 'var(--pos-card)' }}
-      >
+    <Sheet onClose={sluiten} dismissable={scherm === 'methode'} width={480} label="Afrekenen">
+      <div key={scherm} className="anim-slide flex flex-col min-h-0 flex-1">
         {scherm === 'methode' && (
-          <MethodeKeuze
-            totaal={totaalBedrag}
-            kortingBedrag={kortingBedrag}
-            onKies={setScherm}
-            onSluiten={sluiten}
-          />
+          <MethodeKeuze totaal={totaalBedrag} kortingBedrag={kortingBedrag} onKies={setScherm} onSluiten={sluiten} />
         )}
         {scherm === 'contant' && (
           <ContantBetaling
             totaalInCents={nettoInCents}
-            onBevestig={(betaaldCents) => slaagBetaling('contant', betaaldCents)}
+            onBevestig={(betaaldCents) => slaagBetaling('contant', { betaaldCents })}
             onTerug={() => setScherm('methode')}
           />
         )}
@@ -785,6 +941,24 @@ export function BetalingModal() {
             onTerug={() => setScherm('methode')}
           />
         )}
+        {scherm === 'splits' && (
+          <SplitsBetaling
+            totaalInCents={nettoInCents}
+            contantCents={splitsContant}
+            setContantCents={setSplitsContant}
+            onVerder={() => setScherm('splits-pin')}
+            onTerug={() => { setSplitsContant(0); setScherm('methode') }}
+          />
+        )}
+        {scherm === 'splits-pin' && (
+          <TerminalBetaling
+            totaalInCents={nettoInCents - splitsContant}
+            label="Splitsen · rest pinnen"
+            notitie={<>Contant ontvangen: <b className="tabular-nums text-[var(--green)]">{fmt(splitsContant)}</b></>}
+            onGeslaagd={() => slaagBetaling('gesplitst', { contantCents: splitsContant, pinCents: nettoInCents - splitsContant })}
+            onTerug={() => setScherm('splits')}
+          />
+        )}
         {scherm === 'cadeaubon' && (
           <TerminalBetaling
             totaalInCents={nettoInCents}
@@ -794,9 +968,9 @@ export function BetalingModal() {
           />
         )}
         {scherm === 'bon' && bonData && (
-          <BonScherm bon={bonData} onSluiten={sluiten} />
+          <BonScherm bon={bonData} keuken={keuken} onKeukenOpnieuw={keukenPrinten} onSluiten={sluiten} />
         )}
       </div>
-    </div>
+    </Sheet>
   )
 }

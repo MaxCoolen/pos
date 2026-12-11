@@ -11,38 +11,35 @@ export function CategoryBar({ actief, onChange }: CategoryBarProps) {
 
   const gesorteerd = useMemo(
     () => [...(categorieen ?? [])].sort((a, b) => (a.volgorde ?? 0) - (b.volgorde ?? 0)),
-    [categorieen]
+    [categorieen],
   )
 
   return (
-    <div className="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-hide">
-      {['Alles', ...gesorteerd.map((c) => c.naam)].map((naam) => {
-        const cat = gesorteerd.find((c) => c.naam === naam)
+    <nav aria-label="Categorieën" className="flex gap-2 overflow-x-auto scrollbar-hide -mx-6 px-6">
+      {[{ naam: 'Alles', kleur: '' }, ...gesorteerd].map(({ naam, kleur }) => {
         const isActief = actief === naam
         return (
           <button
             key={naam}
             onClick={() => onChange(naam)}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm whitespace-nowrap shrink-0 transition-all duration-150 active:scale-95 min-h-[42px] ${
+            aria-pressed={isActief}
+            className={`press flex items-center gap-2 h-11 px-4 rounded-full whitespace-nowrap shrink-0 text-[15px] font-semibold ${
               isActief
-                ? 'shadow-md'
-                : ''
+                ? 'bg-[var(--label)] text-[var(--surface)]'
+                : 'bg-[var(--surface)] text-[var(--label)] hover:bg-[var(--surface-2)]'
             }`}
-            style={isActief
-              ? { backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)', boxShadow: '0 4px 14px var(--pos-shadow-amber)' }
-              : { backgroundColor: 'var(--pos-card)', color: 'var(--pos-t2)', border: '1px solid var(--pos-border)' }
-            }
+            style={isActief ? undefined : { boxShadow: 'var(--shadow-card)' }}
           >
-            {cat && (
+            {kleur && (
               <span
-                className="w-2 h-2 rounded-full shrink-0 ring-1 ring-black/10"
-                style={{ backgroundColor: cat.kleur }}
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: kleur, boxShadow: '0 0 0 1.5px color-mix(in srgb, currentColor 18%, transparent)' }}
               />
             )}
             {naam}
           </button>
         )
       })}
-    </div>
+    </nav>
   )
 }

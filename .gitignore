@@ -4,6 +4,7 @@ node_modules/
 # Build output
 dist/
 dev-dist/
+release/
 
 # Environment variables (never commit secrets)
 .env
@@ -21,3 +22,11 @@ Thumbs.db
 *.local
 .vscode/settings.json
 stripe-terminal-js-demo/
+
+# Database-back-ups (bevatten bedrijfsdata)
+supabase/backup/
+
+# Lokale bestanden (niet in git)
+supabase/.temp/
+pos-main/
+.sync-exclude.lst

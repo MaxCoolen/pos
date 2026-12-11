@@ -1,121 +1,45 @@
-import { useMemo, useState, useEffect } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
-  TrendingUp, ShoppingCart, FileText, Download, Eye,
-  Printer, RotateCcw, X, Lock, ChevronDown, ChevronUp, User, Trophy,
+  Download, FileText, Printer, RotateCcw, Receipt, Banknote, CreditCard, Gift,
+  ChevronRight, Wifi, WifiOff, Loader2, Trophy, ChefHat, X,
 } from 'lucide-react'
 import {
-  useTransactieStore,
-  startVanDag,
-  eindVanDag,
-  startVanWeek,
-  startVanMaand,
+  useTransactieStore, startVanDag, eindVanDag, startVanWeek, startVanMaand,
 } from '../store/useTransactieStore'
-import { useDagafsluitingStore } from '../store/useDagafsluitingStore'
 import { usePersoneelStore } from '../store/usePersoneelStore'
+import { useAppStore } from '../store/useAppStore'
+import { useCategorieStore } from '../store/useCategorieStore'
+import { useProductStore } from '../store/useProductStore'
+import { toonMelding } from '../store/useMeldingStore'
 import { BonView } from '../components/BonView'
-import type { Transactie, BonData, Dagafsluiting } from '../types'
-
-// ─── font & style injection ───────────────────────────────────────────────────
-
-function RapportageStyles() {
-  useEffect(() => {
-    if (document.getElementById('rap-gfonts')) return
-    const link = document.createElement('link')
-    link.id = 'rap-gfonts'
-    link.rel = 'stylesheet'
-    link.href =
-      'https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap'
-    document.head.appendChild(link)
-  }, [])
-
-  return (
-    <style>{`
-      .rap-root { font-family: 'DM Sans', system-ui, sans-serif; }
-      .rap-mono { font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace; }
-
-      @keyframes rap-fadein {
-        from { opacity: 0; transform: translateY(10px); }
-        to   { opacity: 1; transform: translateY(0); }
-      }
-      @keyframes rap-barrise {
-        from { transform: scaleY(0); }
-        to   { transform: scaleY(1); }
-      }
-      @keyframes rap-hbarfill {
-        from { transform: scaleX(0); }
-        to   { transform: scaleX(1); }
-      }
-      .rap-animate { animation: rap-fadein 0.45s cubic-bezier(0.22, 1, 0.36, 1) both; }
-      .rap-animate-1 { animation-delay: 0.05s; }
-      .rap-animate-2 { animation-delay: 0.10s; }
-      .rap-animate-3 { animation-delay: 0.15s; }
-      .rap-animate-4 { animation-delay: 0.20s; }
-      .rap-animate-5 { animation-delay: 0.25s; }
-      .rap-animate-6 { animation-delay: 0.30s; }
-      .rap-animate-7 { animation-delay: 0.35s; }
-      .rap-bar-rise {
-        transform-origin: bottom;
-        animation: rap-barrise 0.7s cubic-bezier(0.34, 1.2, 0.64, 1) both;
-      }
-      .rap-hbar-fill {
-        transform-origin: left;
-        animation: rap-hbarfill 0.7s cubic-bezier(0.34, 1.1, 0.64, 1) both;
-      }
-
-      /* amber glow on active tab underline */
-      .rap-tab-active::after {
-        content: '';
-        position: absolute;
-        bottom: -1px; left: 0; right: 0;
-        height: 2px;
-        background: var(--pos-amber);
-        border-radius: 2px 2px 0 0;
-      }
-
-      /* subtle dot grid background */
-      .rap-bg-dots {
-        background-image: radial-gradient(circle, rgba(37,99,235,0.06) 1px, transparent 1px);
-        background-size: 24px 24px;
-      }
-
-      /* card hover glow */
-      .rap-card-hover {
-        transition: box-shadow 0.2s, border-color 0.2s, transform 0.15s;
-      }
-      .rap-card-hover:hover {
-        border-color: rgba(37, 99, 235, 0.35) !important;
-        box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.15), 0 4px 20px rgba(0,0,0,0.3);
-        transform: translateY(-1px);
-      }
-
-      /* input date styling */
-      .rap-input::-webkit-calendar-picker-indicator { opacity: 0.4; cursor: pointer; filter: invert(1); }
-      .rap-input:focus { outline: none; border-color: var(--pos-amber) !important; box-shadow: 0 0 0 3px rgba(37,99,235,0.12); }
-    `}</style>
-  )
-}
+import { IS_KASSA } from '../lib/modus'
+import { kanPrinten, printKeukenbon, printKlantbon } from '../lib/printer'
+import {
+  Avatar, Badge, Button, EmptyState, PageHeader, Segmented, Sheet, SheetHeader, fmtEuro,
+} from '../components/ui'
+import type { Transactie, BonData } from '../types'
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
-function fmt(n: number) {
-  return n.toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })
+/** Lokale datum als yyyy-mm-dd (niet toISOString: dat is UTC en geeft 's nachts de vorige dag) */
+function naarInvoer(d: Date) {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
-function toInputDate(d: Date) { return d.toISOString().slice(0, 10) }
-function fromInputDate(s: string): Date {
-  const [y, m, day] = s.split('-').map(Number)
-  return new Date(y!, m! - 1, day!)
+function vanInvoer(s: string): Date {
+  const [y, m, d] = s.split('-').map(Number)
+  return new Date(y!, m! - 1, d!)
 }
-function formatTijd(iso: string) {
-  return new Date(iso).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })
-}
-function formatDatum(iso: string) {
-  return new Date(iso).toLocaleDateString('nl-NL', { day: '2-digit', month: '2-digit' })
-}
-function formatDatumLang(iso: string) {
-  return new Date(iso).toLocaleDateString('nl-NL', { day: '2-digit', month: 'long', year: 'numeric' })
+const tijd = (iso: string) => new Date(iso).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })
+const datumLang = (d: Date) => d.toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long' })
+const datumKort = (d: Date) => d.toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' })
+const euroRond = (n: number) => n.toLocaleString('nl-NL', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 })
+
+function escapeHtml(s: string) {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))
 }
 
-function transactieToBon(t: Transactie): BonData {
+function naarBon(t: Transactie): BonData {
   return {
     transactieId: t.id,
     tijdstip: t.tijdstip,
@@ -125,992 +49,602 @@ function transactieToBon(t: Transactie): BonData {
     totaalNaKorting: t.totaal,
     btw: t.btw,
     betaalmethode: t.betaalmethode ?? 'contant',
+    betaaldCents: t.betaaldCents,
+    wisselgeldCents: t.wisselgeldCents,
     medewerker: t.medewerker,
+    bestelnummer: t.bestelnummer,
+    bestelType: t.bestelType,
+    contantCents: t.contantCents,
+    pinCents: t.pinCents,
   }
 }
 
-// ─── metric card ──────────────────────────────────────────────────────────────
+const getal = (n: number, dec = 0) => n.toLocaleString('nl-NL', { maximumFractionDigits: dec, minimumFractionDigits: 0 })
+/** Aantal netjes: kg met twee decimalen, stuks als heel getal */
+const fmtAantal = (n: number, isKg: boolean) => (isKg ? `${getal(n, 2)} kg` : `${getal(n, 0)}×`)
 
-interface MetricCardProps {
-  label: string
-  value: string
-  sub?: string
-  accentColor?: string
-  delay?: number
+/** Weekdag maandag = 0 … zondag = 6 */
+const weekdag = (d: Date) => (d.getDay() + 6) % 7
+const WEEKDAGEN = ['ma', 'di', 'wo', 'do', 'vr', 'za', 'zo']
+
+const METHODE: Record<string, { label: string; icon: typeof Banknote; tone: 'green' | 'accent' | 'orange' | 'gray' }> = {
+  contant:   { label: 'Contant',   icon: Banknote,   tone: 'green' },
+  pin:       { label: 'Pin',       icon: CreditCard, tone: 'accent' },
+  cadeaubon: { label: 'Cadeaubon', icon: Gift,       tone: 'orange' },
+  gesplitst: { label: 'Gesplitst', icon: CreditCard, tone: 'gray' },
 }
 
-function MetricCard({ label, value, sub, accentColor = 'var(--pos-amber)', delay = 0 }: MetricCardProps) {
-  return (
-    <div
-      className="rap-animate rap-card-hover relative overflow-hidden rounded-2xl p-5"
-      style={{
-        animationDelay: `${delay}s`,
-        backgroundColor: 'var(--pos-card)',
-        border: '1px solid var(--pos-border)',
-      }}
-    >
-      {/* top accent line */}
-      <div className="absolute top-0 left-0 right-0 h-[2px]" style={{ background: accentColor }} />
+type Snelkeuze = 'vandaag' | 'gisteren' | 'week' | 'maand' | 'eigen'
 
-      <p className="text-xs font-semibold uppercase tracking-widest mb-3" style={{ color: 'var(--pos-t3)' }}>
-        {label}
-      </p>
-      <p
-        className="rap-mono text-3xl font-bold leading-none tabular-nums"
-        style={{ letterSpacing: '-0.02em', color: 'var(--pos-t1)' }}
-      >
-        {value}
-      </p>
-      {sub && (
-        <p className="text-xs mt-2 rap-mono" style={{ color: 'var(--pos-t3)' }}>{sub}</p>
-      )}
+// ─── kerncijfers ──────────────────────────────────────────────────────────────
+
+function Kerncijfer({ label, waarde, sub, groot }: { label: string; waarde: string; sub?: string; groot?: boolean }) {
+  return (
+    <div className="card p-5 flex flex-col justify-between min-h-[118px]">
+      <p className="t-overline">{label}</p>
+      <div>
+        <p className={`tabular-nums font-bold tracking-[-0.03em] text-[var(--label)] ${groot ? 'text-[40px] leading-[46px]' : 'text-[28px] leading-[34px]'}`}>{waarde}</p>
+        {sub && <p className="t-footnote text-[var(--label-3)] mt-0.5">{sub}</p>}
+      </div>
     </div>
   )
 }
 
-// ─── bar chart (weekly revenue) ───────────────────────────────────────────────
+// ─── staafdiagram omzet (per uur of per dag) ─────────────────────────────────
 
-function OmzetBarChart({ transacties }: { transacties: Transactie[] }) {
-  const DAGEN_NL = ['zo', 'ma', 'di', 'woe', 'don', 'vri', 'zat']
-  const bars = useMemo(() => {
-    const today = new Date()
-    return Array.from({ length: 7 }, (_, i) => {
-      const dag = new Date(today)
-      dag.setDate(today.getDate() - (6 - i))
-      const omzet = transacties
-        .filter((t) => {
-          const d = new Date(t.tijdstip)
-          return (
-            d.getFullYear() === dag.getFullYear() &&
-            d.getMonth() === dag.getMonth() &&
-            d.getDate() === dag.getDate()
-          )
-        })
-        .reduce((s, t) => s + t.totaal, 0)
-      return {
-        label: DAGEN_NL[dag.getDay()]!,
-        omzet,
-        isVandaag: dag.toDateString() === today.toDateString(),
-      }
-    })
-  }, [transacties])
+interface Staaf { label: string; tip: string; waarde: number; aantal: number; stuks: number; nadruk?: boolean }
+type Maat = 'omzet' | 'stuks'
 
-  const max = Math.max(...bars.map((b) => b.omzet), 1)
+function OmzetDiagram({
+  titel, staven, maat, eenheidKg, kop,
+}: {
+  titel: string
+  staven: Staaf[]
+  maat: Maat
+  /** Gekozen product wordt per kg verkocht */
+  eenheidKg?: boolean
+  kop?: React.ReactNode
+}) {
+  const [hover, setHover] = useState<number | null>(null)
+  const waarde = (s: Staaf) => (maat === 'omzet' ? s.waarde : s.stuks)
+  const max = Math.max(...staven.map(waarde), 0)
+  // Nette as: afronden naar boven op een rond getal
+  const stap = max <= 0 ? 10 : Math.pow(10, Math.floor(Math.log10(max)))
+  const top = max <= 0 ? (maat === 'omzet' ? 10 : 4) : Math.ceil(max / stap) * stap
+  const H = 180
+  const labelElke = staven.length > 16 ? Math.ceil(staven.length / 12) : 1
+  const h = hover != null ? staven[hover] : null
+  const asLabel = (v: number) => (maat === 'omzet' ? euroRond(v) : getal(v, eenheidKg ? 1 : 0))
+  const waardeTekst = (s: Staaf) =>
+    maat === 'omzet' ? `${fmtEuro(s.waarde)} · ${s.aantal} verkopen` : eenheidKg ? `${getal(s.stuks, 2)} kg` : `${getal(s.stuks)} stuks`
 
   return (
-    <div
-      className="rap-animate rap-animate-5 rounded-2xl p-6"
-      style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-    >
-      <div className="flex items-center justify-between mb-6">
-        <h3 className="text-xs font-semibold uppercase tracking-widest" style={{ color: 'var(--pos-t3)' }}>
-          Omzet — afgelopen 7 dagen
-        </h3>
-        <TrendingUp size={14} className="text-blue-500 opacity-60" />
+    <div className="card p-5">
+      <div className="flex flex-wrap items-center justify-between mb-5 gap-3">
+        <p className="t-headline text-[var(--label)]">{titel}</p>
+        {kop}
       </div>
-
-      <div className="flex gap-2 items-end" style={{ height: 140 }}>
-        {bars.map((bar, i) => {
-          const heightPct = bar.omzet > 0 ? Math.max((bar.omzet / max) * 100, 6) : 5
-          return (
-            <div key={i} className="flex-1 flex flex-col items-center justify-end h-full gap-2">
-              {bar.omzet > 0 && (
-                <span
-                  className="text-[10px] font-semibold rap-mono leading-none"
-                  style={{ color: bar.isVandaag ? 'var(--pos-amber)' : 'var(--pos-t3)' }}
-                >
-                  €{bar.omzet.toLocaleString('nl-NL', { maximumFractionDigits: 0 })}
-                </span>
-              )}
-              <div className="w-full flex flex-col justify-end" style={{ height: '100%' }}>
+      <p className="t-footnote text-[var(--label-3)] tabular-nums h-[18px] -mt-3 mb-3">
+        {h
+          ? <><span className="text-[var(--label)] font-semibold">{h.tip}</span> · {waardeTekst(h)}</>
+          : `Hoogste: ${maat === 'omzet' ? fmtEuro(max) : eenheidKg ? `${getal(max, 2)} kg` : `${getal(max)} stuks`}`}
+      </p>
+      <div className="relative" style={{ height: H + 24 }}>
+        {/* Rasterlijnen: recessief */}
+        {[0, 0.5, 1].map((f) => (
+          <div key={f} className="absolute left-0 right-0 flex items-center gap-2" style={{ top: (1 - f) * H }}>
+            <span className="t-caption text-[var(--label-4)] tabular-nums w-12 text-right -translate-y-1/2">{asLabel(top * f)}</span>
+            <span className="flex-1 border-t border-[var(--separator)]" />
+          </div>
+        ))}
+        <div className="absolute left-14 right-0 top-0 flex items-end" style={{ height: H, gap: 2 }} onMouseLeave={() => setHover(null)}>
+          {staven.map((s, i) => {
+            const v = waarde(s)
+            const hoogte = v > 0 ? Math.max(3, (v / top) * H) : 0
+            return (
+              <div
+                key={i}
+                className="flex-1 h-full flex items-end cursor-default"
+                onMouseEnter={() => setHover(i)}
+                onTouchStart={() => setHover(i)}
+              >
                 <div
-                  className="rap-bar-rise w-full rounded-t-md"
+                  className="w-full rounded-t-[4px] origin-bottom"
                   style={{
-                    height: `${heightPct}%`,
-                    animationDelay: `${0.3 + i * 0.06}s`,
-                    background: bar.isVandaag
-                      ? 'linear-gradient(to top, #A88745, var(--pos-amber))'
-                      : bar.omzet > 0
-                      ? 'linear-gradient(to top, var(--pos-elevated), var(--pos-t4))'
-                      : 'rgba(25,28,38,0.4)',
+                    height: hoogte,
+                    background: 'var(--accent)',
+                    opacity: hover == null || hover === i ? (s.nadruk || hover === i ? 1 : 0.72) : 0.35,
+                    transition: 'opacity 160ms ease, height var(--spring-smooth-duur) var(--spring-smooth)',
                   }}
                 />
               </div>
-              <span
-                className="text-[11px] font-semibold shrink-0"
-                style={{ color: bar.isVandaag ? 'var(--pos-amber)' : 'var(--pos-t3)' }}
-              >
-                {bar.label}
-              </span>
-            </div>
-          )
-        })}
+            )
+          })}
+        </div>
+        <div className="absolute left-14 right-0 flex" style={{ top: H + 6, gap: 2 }}>
+          {staven.map((s, i) => (
+            <span key={i} className={`flex-1 text-center t-caption tabular-nums truncate ${hover === i ? 'text-[var(--label)]' : 'text-[var(--label-3)]'}`}>
+              {i % labelElke === 0 ? s.label : ''}
+            </span>
+          ))}
+        </div>
       </div>
     </div>
   )
 }
 
-// ─── category chart (horizontal bars) ────────────────────────────────────────
+// ─── ranglijsten (categorie / medewerker) ─────────────────────────────────────
 
-const CAT_COLORS: Record<string, string> = {
-  Broodjes: '#3B82F6',
-  Snacks:   '#2563EB',
-  Drank:    '#A88745',
-  Overig:   '#9CA3AF',
-}
-
-function OmzetPerCategorie({ transacties }: { transacties: Transactie[] }) {
-  const data = useMemo(() => {
-    const totalen: Record<string, number> = {}
-    for (const t of transacties) {
-      for (const r of t.regels) {
-        totalen[r.categorie] = (totalen[r.categorie] ?? 0) + r.prijs * r.aantal
-      }
-    }
-    return Object.entries(totalen)
-      .map(([cat, omzet]) => ({ cat, omzet }))
-      .sort((a, b) => b.omzet - a.omzet)
-  }, [transacties])
-
-  const totaal = data.reduce((s, d) => s + d.omzet, 0)
-
+function Ranglijst({ titel, rijen, leeg }: { titel: string; rijen: { naam: string; waarde: number; sub: string; voor?: React.ReactNode }[]; leeg: string }) {
+  const max = Math.max(...rijen.map((r) => r.waarde), 0)
   return (
-    <div
-      className="rap-animate rap-animate-6 rounded-2xl p-6"
-      style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-    >
-      <div className="flex items-center justify-between mb-6">
-        <h3 className="text-xs font-semibold uppercase tracking-widest" style={{ color: 'var(--pos-t3)' }}>
-          Omzet per categorie
-        </h3>
-        <span className="rap-mono text-xs" style={{ color: 'var(--pos-t3)' }}>{fmt(totaal)}</span>
-      </div>
-
-      {data.length === 0 ? (
-        <div className="flex items-center justify-center h-32 text-sm" style={{ color: 'var(--pos-t4)' }}>
-          Geen data beschikbaar
-        </div>
+    <div className="card p-5">
+      <p className="t-headline text-[var(--label)] mb-4">{titel}</p>
+      {rijen.length === 0 ? (
+        <p className="t-subhead text-[var(--label-3)] py-6 text-center">{leeg}</p>
       ) : (
-        <div className="space-y-4">
-          {data.map((d, i) => {
-            const pct = totaal > 0 ? (d.omzet / totaal) * 100 : 0
-            const color = CAT_COLORS[d.cat] ?? 'var(--pos-t3)'
-            return (
-              <div key={d.cat}>
-                <div className="flex items-center justify-between mb-1.5">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: color }}
-                    />
-                    <span className="text-sm font-medium" style={{ color: 'var(--pos-t2)' }}>
-                      {d.cat}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-xs rap-mono" style={{ color: 'var(--pos-t3)' }}>
-                      {pct.toFixed(0)}%
-                    </span>
-                    <span className="text-sm font-semibold rap-mono" style={{ color: 'var(--pos-t1)' }}>
-                      {fmt(d.omzet)}
-                    </span>
-                  </div>
+        <ul className="space-y-3.5">
+          {rijen.map((r) => (
+            <li key={r.naam} className="flex items-center gap-3">
+              {r.voor}
+              <div className="flex-1 min-w-0">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="t-subhead font-medium text-[var(--label)] truncate">{r.naam}</span>
+                  <span className="t-subhead font-semibold tabular-nums text-[var(--label)]">{fmtEuro(r.waarde)}</span>
                 </div>
-                <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--pos-border)' }}>
-                  <div
-                    className="rap-hbar-fill h-full rounded-full"
-                    style={{
-                      width: `${pct}%`,
-                      background: color,
-                      animationDelay: `${0.4 + i * 0.08}s`,
-                    }}
-                  />
+                <div className="flex items-center gap-3 mt-1.5">
+                  <div className="flex-1 h-[6px] rounded-full bg-[var(--fill-3)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[var(--accent)]"
+                      style={{ width: `${max > 0 ? Math.max(0, (r.waarde / max) * 100) : 0}%`, transition: 'width var(--spring-smooth-duur) var(--spring-smooth)' }}
+                    />
+                  </div>
+                  <span className="t-caption text-[var(--label-3)] tabular-nums w-20 text-right">{r.sub}</span>
                 </div>
               </div>
-            )
-          })}
-        </div>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   )
 }
 
-// ─── payment method badges ────────────────────────────────────────────────────
+// ─── productresultaten ───────────────────────────────────────────────────────
 
-const METHODE_BADGE: Record<string, { label: string; bg: string; color: string }> = {
-  contant:   { label: 'Contant',   bg: 'rgba(16,185,129,0.15)',  color: '#10b981' },
-  pin:       { label: 'PIN',       bg: 'rgba(37,99,235,0.15)', color: '#3B82F6' },
-  cadeaubon: { label: 'Cadeaubon', bg: 'rgba(139,92,246,0.15)',  color: '#8b5cf6' },
-  gesplitst: { label: 'Gesplitst', bg: 'rgba(249,115,22,0.15)',  color: '#f97316' },
+interface ProductStat {
+  naam: string
+  categorie: string
+  /** Netto verkocht (terugboekingen eraf): stuks, of kg bij kg-producten */
+  aantal: number
+  omzet: number
+  isKg: boolean
+  /** In hoeveel verkopen het product zat */
+  bonnen: number
 }
 
-function PayBadge({ methode }: { methode?: string }) {
-  if (!methode) return <span style={{ color: 'var(--pos-t4)' }}>—</span>
-  const badge = METHODE_BADGE[methode]
-  if (!badge) return <span className="text-xs" style={{ color: 'var(--pos-t2)' }}>{methode}</span>
-  return (
-    <span
-      className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
-      style={{ backgroundColor: badge.bg, color: badge.color }}
-    >
-      {badge.label}
-    </span>
-  )
-}
-
-// ─── transaction detail modal ─────────────────────────────────────────────────
-
-function TransactieModal({
-  transactie, onSluiten, onTerugboeken,
+function TopProducten({
+  stats, kleurVan, gekozen, onKies,
 }: {
-  transactie: Transactie
-  onSluiten: () => void
-  onTerugboeken: () => void
+  stats: ProductStat[]
+  kleurVan: (categorie: string) => string
+  gekozen: string | null
+  onKies: (naam: string | null) => void
 }) {
-  const [bevestigRefund, setBevestigRefund] = useState(false)
-  const [weergave, setWeergave] = useState<'details' | 'bon'>('bon')
-  const bon = transactieToBon(transactie)
+  const [sorteer, setSorteer] = useState<'aantal' | 'omzet'>('aantal')
+  const [categorie, setCategorie] = useState<string>('')
+  const [alles, setAlles] = useState(false)
+  const LIMIET = 10
 
-  function printBon() {
-    const style = document.createElement('style')
-    style.textContent = `@media print { body * { visibility:hidden } #bon-content,#bon-content * { visibility:visible } #bon-content { position:fixed;top:0;left:0;width:80mm;padding:4mm;background:white } }`
-    document.head.appendChild(style)
-    window.print()
-    document.head.removeChild(style)
-  }
+  const categorieen = useMemo(() => [...new Set(stats.map((s) => s.categorie))].sort((a, b) => a.localeCompare(b, 'nl')), [stats])
+  const lijst = useMemo(() => {
+    const f = categorie ? stats.filter((s) => s.categorie === categorie) : stats
+    // Kg-producten op aantal sorteren is appels met peren: die vallen dan terug op omzet
+    return [...f].sort((a, b) =>
+      sorteer === 'omzet' || a.isKg !== b.isKg ? b.omzet - a.omzet : b.aantal - a.aantal)
+  }, [stats, sorteer, categorie])
+  const zichtbaar = alles ? lijst : lijst.slice(0, LIMIET)
+  const max = Math.max(...lijst.map((s) => (sorteer === 'omzet' ? s.omzet : s.isKg ? 0 : s.aantal)), 0)
+  const totaalOmzet = lijst.reduce((s, x) => s + x.omzet, 0)
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div
-        className="absolute inset-0 bg-black/60"
-        onClick={onSluiten}
-        style={{ backdropFilter: 'blur(6px)' }}
-      />
-      <div
-        className="rap-root relative rounded-3xl shadow-2xl w-full max-w-md overflow-hidden"
-        style={{
-          backgroundColor: 'var(--pos-card)',
-          border: '1px solid var(--pos-border)',
-          boxShadow: '0 25px 60px rgba(0,0,0,0.6), 0 0 0 1px rgba(37,99,235,0.08)',
-        }}
-      >
-        {/* amber top line */}
-        <div className="h-[2px]" style={{ background: 'linear-gradient(to right, var(--pos-amber), var(--pos-amber-h))' }} />
-
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4" style={{ borderBottom: '1px solid var(--pos-border)' }}>
-          <div>
-            <h2 className="font-bold text-base" style={{ color: 'var(--pos-t1)' }}>Transactie</h2>
-            <p className="text-[11px] rap-mono mt-0.5" style={{ color: 'var(--pos-t4)' }}>{transactie.id}</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <PayBadge methode={transactie.betaalmethode} />
-            {transactie.isTerugboeking && (
-              <span
-                className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
-                style={{ backgroundColor: 'rgba(239,68,68,0.15)', color: '#ef4444' }}
-              >
-                Terugboeking
-              </span>
-            )}
-            {transactie.isTerugGeboekt && (
-              <span
-                className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
-                style={{ backgroundColor: 'var(--pos-border)', color: 'var(--pos-t3)' }}
-              >
-                Terugbeboekt
-              </span>
-            )}
-            <button
-              onClick={onSluiten}
-              className="w-8 h-8 rounded-xl flex items-center justify-center transition-colors"
-              style={{ color: 'var(--pos-t2)' }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-hover)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
-            >
-              <X size={15} />
-            </button>
-          </div>
+    <div className="card p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <p className="t-headline text-[var(--label)]">Topproducten</p>
+        <div className="w-[200px]">
+          <Segmented value={sorteer} onChange={setSorteer} options={[{ value: 'aantal', label: 'Aantal' }, { value: 'omzet', label: 'Omzet' }]} />
         </div>
+      </div>
 
-        {/* Toggle */}
-        <div className="flex gap-0 px-5" style={{ borderBottom: '1px solid var(--pos-border)' }}>
-          {(['bon', 'details'] as const).map((v) => (
-            <button
-              key={v}
-              onClick={() => setWeergave(v)}
-              className="relative py-3 px-4 text-sm font-medium transition-colors rap-tab-active"
-              style={{ color: weergave === v ? 'var(--pos-amber)' : 'var(--pos-t3)' }}
-              onMouseEnter={(e) => { if (weergave !== v) e.currentTarget.style.color = 'var(--pos-t2)' }}
-              onMouseLeave={(e) => { if (weergave !== v) e.currentTarget.style.color = 'var(--pos-t3)' }}
-            >
-              {v === 'bon' ? 'Bon / Reprint' : 'Details'}
-              {weergave === v && (
-                <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-t" style={{ backgroundColor: 'var(--pos-amber)' }} />
-              )}
-            </button>
-          ))}
-        </div>
-
-        {/* Content */}
-        <div className="overflow-y-auto max-h-[52vh] p-5">
-          {weergave === 'bon' ? (
-            <div
-              className="rounded-2xl p-4"
-              style={{ backgroundColor: 'var(--pos-panel)', border: '1px solid var(--pos-border)' }}
-            >
-              <BonView bon={bon} />
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="space-y-2">
-                {[
-                  ['Datum', `${formatDatum(transactie.tijdstip)} ${formatTijd(transactie.tijdstip)}`],
-                  ...(transactie.betaalmethode ? [['Betaalmethode', METHODE_BADGE[transactie.betaalmethode]?.label ?? transactie.betaalmethode]] : []),
-                  ...(transactie.medewerker ? [['Medewerker', transactie.medewerker]] : []),
-                ].map(([k, v]) => (
-                  <div key={k} className="flex justify-between items-center py-1.5" style={{ borderBottom: '1px solid var(--pos-hover)' }}>
-                    <span className="text-sm" style={{ color: 'var(--pos-t3)' }}>{k}</span>
-                    <span className="text-sm font-medium" style={{ color: 'var(--pos-t1)' }}>{v}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="space-y-1.5 pt-1">
-                {transactie.regels.map((r, i) => (
-                  <div key={i} className="flex justify-between text-sm">
-                    <span style={{ color: 'var(--pos-t2)' }}>
-                      <span className="rap-mono" style={{ color: 'var(--pos-t3)' }}>{r.aantal}×</span>{' '}
-                      {r.naam}
-                    </span>
-                    <span className="rap-mono font-medium" style={{ color: 'var(--pos-t1)' }}>
-                      {fmt(r.prijs * r.aantal)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <div className="pt-3 space-y-1" style={{ borderTop: '1px solid var(--pos-border)' }}>
-                <div className="flex justify-between text-sm">
-                  <span style={{ color: 'var(--pos-t3)' }}>BTW</span>
-                  <span className="rap-mono" style={{ color: 'var(--pos-t2)' }}>{fmt(transactie.btw)}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-base font-bold" style={{ color: 'var(--pos-t1)' }}>Totaal</span>
-                  <span
-                    className="rap-mono text-xl font-bold"
-                    style={{ color: transactie.isTerugboeking ? '#ef4444' : 'var(--pos-amber)' }}
-                  >
-                    {fmt(transactie.totaal)}
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Actions */}
-        <div className="p-4" style={{ borderTop: '1px solid var(--pos-border)' }}>
-          {bevestigRefund ? (
-            <div
-              className="rounded-2xl p-4 space-y-3"
-              style={{ backgroundColor: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)' }}
-            >
-              <p className="text-sm font-semibold text-center" style={{ color: '#fca5a5' }}>
-                Transactie terugboeken?
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  onClick={() => setBevestigRefund(false)}
-                  className="py-2.5 rounded-xl font-semibold text-sm transition-colors"
-                  style={{ backgroundColor: 'var(--pos-elevated)', color: 'var(--pos-t2)' }}
-                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-t4)' }}
-                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-elevated)' }}
-                >
-                  Annuleren
-                </button>
-                <button
-                  onClick={() => { onTerugboeken(); onSluiten() }}
-                  className="py-2.5 rounded-xl font-semibold text-sm text-white transition-colors"
-                  style={{ backgroundColor: '#ef4444' }}
-                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#dc2626' }}
-                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#ef4444' }}
-                >
-                  Ja, terugboeken
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="flex gap-2">
+      {categorieen.length > 1 && (
+        <div className="flex gap-2 overflow-x-auto scrollbar-hide -mx-1 px-1 pb-4">
+          {['', ...categorieen].map((c) => {
+            const actief = categorie === c
+            return (
               <button
-                onClick={printBon}
-                className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold transition-colors"
-                style={{ backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber-h)' }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber)' }}
+                key={c || 'alle'}
+                type="button"
+                onClick={() => setCategorie(c)}
+                className={`press shrink-0 h-8 px-3 rounded-full inline-flex items-center gap-1.5 t-footnote font-semibold ${actief ? 'bg-[var(--label)] text-[var(--surface)]' : 'bg-[var(--fill-2)] text-[var(--label)]'}`}
               >
-                <Printer size={14} /> Bon afdrukken
+                {c && <span className="w-2 h-2 rounded-full" style={{ background: kleurVan(c) }} />}
+                {c || 'Alle'}
               </button>
-              {!transactie.isTerugboeking && !transactie.isTerugGeboekt && (
-                <button
-                  onClick={() => setBevestigRefund(true)}
-                  className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold transition-colors"
-                  style={{
-                    backgroundColor: 'rgba(239,68,68,0.1)',
-                    color: '#ef4444',
-                    border: '1px solid rgba(239,68,68,0.2)',
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.18)' }}
-                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.1)' }}
-                >
-                  <RotateCcw size={14} /> Terugboeken
-                </button>
-              )}
-            </div>
-          )}
+            )
+          })}
         </div>
+      )}
+
+      {lijst.length === 0 ? (
+        <p className="t-subhead text-[var(--label-3)] py-6 text-center">Nog geen producten verkocht</p>
+      ) : (
+        <ol className="space-y-1">
+          {zichtbaar.map((s, i) => {
+            const balk = sorteer === 'omzet' ? s.omzet : s.isKg ? 0 : s.aantal
+            const isGekozen = gekozen === s.naam
+            return (
+              <li key={s.naam}>
+                <button
+                  type="button"
+                  onClick={() => onKies(isGekozen ? null : s.naam)}
+                  aria-pressed={isGekozen}
+                  className={`w-full flex items-center gap-3 rounded-[12px] px-2 py-2 text-left transition-colors ${isGekozen ? 'bg-[var(--accent-tint)]' : 'hover:bg-[var(--fill-3)]'}`}
+                >
+                  <span className="w-6 text-right t-footnote font-semibold tabular-nums text-[var(--label-3)]">{i + 1}</span>
+                  <span className="flex-1 min-w-0">
+                    <span className="flex items-baseline justify-between gap-3">
+                      <span className="t-subhead font-medium text-[var(--label)] truncate inline-flex items-center gap-2">
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ background: kleurVan(s.categorie) }} />
+                        {s.naam}
+                      </span>
+                      <span className="t-subhead font-semibold tabular-nums text-[var(--label)] shrink-0">
+                        {sorteer === 'omzet' ? fmtEuro(s.omzet) : fmtAantal(s.aantal, s.isKg)}
+                      </span>
+                    </span>
+                    <span className="flex items-center gap-3 mt-1.5">
+                      <span className="flex-1 h-[6px] rounded-full bg-[var(--fill-3)] overflow-hidden">
+                        <span
+                          className="block h-full rounded-full bg-[var(--accent)]"
+                          style={{ width: `${max > 0 && balk > 0 ? (balk / max) * 100 : 0}%`, transition: 'width var(--spring-smooth-duur) var(--spring-smooth)' }}
+                        />
+                      </span>
+                      <span className="t-caption text-[var(--label-3)] tabular-nums w-[150px] text-right truncate">
+                        {sorteer === 'omzet' ? fmtAantal(s.aantal, s.isKg) : fmtEuro(s.omzet)}
+                        {totaalOmzet > 0 ? ` · ${getal((s.omzet / totaalOmzet) * 100)}%` : ''}
+                      </span>
+                    </span>
+                  </span>
+                </button>
+              </li>
+            )
+          })}
+        </ol>
+      )}
+
+      <div className="flex items-center justify-between gap-3 mt-3 px-2">
+        <p className="t-caption text-[var(--label-3)]">Tik op een product om het in de grafiek te zien.</p>
+        {lijst.length > LIMIET && (
+          <Button size="sm" variant="plain" onClick={() => setAlles(!alles)}>
+            {alles ? 'Minder tonen' : `Alle ${lijst.length} tonen`}
+          </Button>
+        )}
       </div>
     </div>
   )
 }
 
-// ─── transaction list ─────────────────────────────────────────────────────────
+interface DagRij { datum: Date; verkopen: number; stuks: number; omzet: number; top: string | null }
+
+function ProductenPerDag({ dagen }: { dagen: DagRij[] }) {
+  const max = Math.max(...dagen.map((d) => d.stuks), 0)
+  return (
+    <div className="card p-5">
+      <p className="t-headline text-[var(--label)] mb-4">Producten per dag</p>
+      <div className="overflow-x-auto -mx-1">
+        <table className="w-full min-w-[560px] tabular-nums">
+          <thead>
+            <tr className="t-caption text-[var(--label-3)] text-left">
+              <th className="font-semibold uppercase tracking-[0.04em] px-1 pb-2">Dag</th>
+              <th className="font-semibold uppercase tracking-[0.04em] px-1 pb-2 w-[34%]">Producten</th>
+              <th className="font-semibold uppercase tracking-[0.04em] px-1 pb-2 text-right">Verkopen</th>
+              <th className="font-semibold uppercase tracking-[0.04em] px-1 pb-2 text-right">Omzet</th>
+              <th className="font-semibold uppercase tracking-[0.04em] px-1 pb-2 pl-4">Best verkocht</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[var(--separator)]">
+            {dagen.map((d) => (
+              <tr key={d.datum.toDateString()} className="t-subhead">
+                <td className="px-1 py-2.5 text-[var(--label)] capitalize whitespace-nowrap">
+                  {d.datum.toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short' })}
+                </td>
+                <td className="px-1 py-2.5">
+                  <span className="flex items-center gap-2.5">
+                    <span className="font-semibold text-[var(--label)] w-10 text-right">{getal(d.stuks)}</span>
+                    <span className="flex-1 h-[6px] rounded-full bg-[var(--fill-3)] overflow-hidden">
+                      <span className="block h-full rounded-full bg-[var(--accent)]" style={{ width: `${max > 0 ? (Math.max(0, d.stuks) / max) * 100 : 0}%` }} />
+                    </span>
+                  </span>
+                </td>
+                <td className="px-1 py-2.5 text-right text-[var(--label-2)]">{d.verkopen}</td>
+                <td className="px-1 py-2.5 text-right font-semibold text-[var(--label)]">{fmtEuro(d.omzet)}</td>
+                <td className="px-1 py-2.5 pl-4 text-[var(--label-2)] truncate max-w-[180px]">{d.top ?? '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+/** Drukte: aantal verkopen per weekdag × uur (één kleurtoon, lichter = rustiger) */
+function DrukteKaart({ raster, uren }: { raster: number[][]; uren: number[] }) {
+  const [hover, setHover] = useState<{ d: number; u: number } | null>(null)
+  const max = Math.max(...raster.flat(), 0)
+  const STAPPEN = [0.14, 0.32, 0.52, 0.74, 1]
+  const kleur = (n: number) => {
+    if (n <= 0 || max <= 0) return 'var(--fill-3)'
+    const stap = STAPPEN[Math.min(STAPPEN.length - 1, Math.floor((n / max) * STAPPEN.length - 1e-9))]!
+    return `color-mix(in srgb, var(--accent) ${Math.round(stap * 100)}%, var(--surface))`
+  }
+  const h = hover ? raster[hover.d]?.[hover.u] ?? 0 : null
+
+  return (
+    <div className="card p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-3 mb-4">
+        <p className="t-headline text-[var(--label)]">Drukte per weekdag en uur</p>
+        <p className="t-footnote text-[var(--label-3)] tabular-nums h-[18px]">
+          {hover && h != null
+            ? <><span className="text-[var(--label)] font-semibold capitalize">{WEEKDAGEN[hover.d]} {uren[hover.u]}:00–{uren[hover.u]! + 1}:00</span> · {h} verkopen</>
+            : 'Aantal verkopen in de gekozen periode'}
+        </p>
+      </div>
+      <div className="overflow-x-auto -mx-1 px-1">
+        <div
+          className="grid gap-[3px] min-w-[420px]"
+          style={{ gridTemplateColumns: `28px repeat(${uren.length}, minmax(18px, 1fr))` }}
+          onMouseLeave={() => setHover(null)}
+        >
+          <span />
+          {uren.map((u) => <span key={u} className="t-caption text-[var(--label-3)] tabular-nums text-center">{u}</span>)}
+          {WEEKDAGEN.map((dag, d) => (
+            <div key={dag} className="contents">
+              <span className="t-caption text-[var(--label-3)] self-center capitalize">{dag}</span>
+              {uren.map((u, ui) => {
+                const n = raster[d]?.[ui] ?? 0
+                const actief = hover?.d === d && hover?.u === ui
+                return (
+                  <span
+                    key={u}
+                    onMouseEnter={() => setHover({ d, u: ui })}
+                    onTouchStart={() => setHover({ d, u: ui })}
+                    className="h-7 rounded-[5px]"
+                    style={{ background: kleur(n), boxShadow: actief ? '0 0 0 2px var(--label)' : undefined }}
+                  />
+                )
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="flex items-center justify-end gap-1.5 mt-3 t-caption text-[var(--label-3)]">
+        Rustig
+        {STAPPEN.map((s) => (
+          <span key={s} className="w-4 h-3 rounded-[3px]" style={{ background: `color-mix(in srgb, var(--accent) ${Math.round(s * 100)}%, var(--surface))` }} />
+        ))}
+        Druk
+      </div>
+    </div>
+  )
+}
+
+// ─── transactie-detail ────────────────────────────────────────────────────────
+
+function TransactieSheet({ t, onSluit }: { t: Transactie; onSluit: () => void }) {
+  const terugboeken = useTransactieStore((s) => s.terugboekenTransactie)
+  const [zeker, setZeker] = useState(false)
+  const [bezig, setBezig] = useState<'' | 'klant' | 'keuken'>('')
+  const m = t.betaalmethode ? METHODE[t.betaalmethode] : undefined
+  const kanTerug = IS_KASSA && !t.isTerugboeking && !t.isTerugGeboekt
+  const printer = IS_KASSA && kanPrinten()
+
+  async function klantbon() {
+    if (!printer) { window.print(); return }
+    setBezig('klant')
+    const r = await printKlantbon(naarBon(t))
+    setBezig('')
+    toonMelding(r.ok ? 'Bon geprint.' : `Bon niet geprint: ${r.fout ?? 'onbekende fout'}`, r.ok ? 'succes' : 'fout')
+  }
+
+  async function keukenbon() {
+    if (t.bestelnummer == null) return
+    setBezig('keuken')
+    const r = await printKeukenbon({
+      bestelnummer: t.bestelnummer,
+      bestelType: t.bestelType ?? 'afhalen',
+      tijdstip: t.tijdstip,
+      medewerker: t.medewerker,
+      herdruk: true,
+      regels: t.regels.map((r) => ({
+        aantal: r.aantal,
+        naam: r.naam,
+        isKg: !Number.isInteger(r.aantal),
+        opties: (r.subRegels ?? []).map((s) => s.naam),
+      })),
+    })
+    setBezig('')
+    toonMelding(r.ok ? `Keukenbon nr. ${t.bestelnummer} opnieuw geprint.` : `Keukenbon niet geprint: ${r.fout ?? 'onbekende fout'}`, r.ok ? 'succes' : 'fout')
+  }
+
+  return (
+    <Sheet onClose={onSluit} width={460} label="Transactie">
+      <SheetHeader
+        title={t.isTerugboeking ? 'Terugboeking' : fmtEuro(t.totaal)}
+        subtitle={`${datumLang(new Date(t.tijdstip))} · ${tijd(t.tijdstip)}${t.medewerker ? ` · ${t.medewerker}` : ''}`}
+        onClose={onSluit}
+      />
+      <div className="px-6 flex flex-wrap gap-2 pb-4">
+        {t.bestelnummer != null && <Badge tone="gray">Nr. {t.bestelnummer} · {t.bestelType === 'hier' ? 'Hier eten' : 'Afhalen'}</Badge>}
+        {m && <Badge tone={m.tone}><m.icon size={12} /> {m.label}</Badge>}
+        {t.isTerugboeking && <Badge tone="red">Terugboeking</Badge>}
+        {t.isTerugGeboekt && <Badge tone="gray">Teruggeboekt</Badge>}
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto scroll-thin px-6">
+        <div className="rounded-[16px] bg-white p-4 border border-[var(--separator)]">
+          <BonView bon={naarBon(t)} />
+        </div>
+      </div>
+      <div className="p-6 pt-4 space-y-2.5">
+        {zeker ? (
+          <div className="anim-rise space-y-2.5">
+            <p className="t-subhead text-[var(--label-2)] text-center">
+              Er wordt een tegenboeking van <b className="tabular-nums">{fmtEuro(-t.totaal)}</b> gemaakt. Geef het geld terug aan de klant.
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <Button size="lg" onClick={() => setZeker(false)}>Annuleren</Button>
+              <Button size="lg" variant="destructive" onClick={() => { terugboeken(t.id); onSluit() }}>Terugboeken</Button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            <div className={`grid gap-2.5 ${kanTerug ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              <Button size="lg" variant="tinted" disabled={bezig !== ''} onClick={() => void klantbon()}>
+                {bezig === 'klant' ? <Loader2 size={18} className="animate-spin" /> : <Printer size={18} />} Bon afdrukken
+              </Button>
+              {kanTerug && <Button size="lg" variant="destructive-tinted" onClick={() => setZeker(true)}><RotateCcw size={18} /> Terugboeken</Button>}
+            </div>
+            {printer && t.bestelnummer != null && !t.isTerugboeking && (
+              <Button size="lg" variant="gray" full disabled={bezig !== ''} onClick={() => void keukenbon()}>
+                {bezig === 'keuken' ? <Loader2 size={18} className="animate-spin" /> : <ChefHat size={18} />} Keukenbon opnieuw printen
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </Sheet>
+  )
+}
+
+// ─── transactielijst (gegroepeerd per dag) ───────────────────────────────────
 
 function TransactieLijst({ transacties }: { transacties: Transactie[] }) {
-  const { terugboekenTransactie } = useTransactieStore()
-  const [geselecteerd, setGeselecteerd] = useState<Transactie | null>(null)
+  const [gekozen, setGekozen] = useState<Transactie | null>(null)
+  const [toonAlles, setToonAlles] = useState(false)
+  const LIMIET = 150
 
-  const totaalOmzet = transacties.reduce((s, t) => s + t.totaal, 0)
-  const totaalBtw = transacties.reduce((s, t) => s + t.btw, 0)
-
-  return (
-    <>
-      <div
-        className="rap-animate rap-animate-7 rounded-2xl overflow-hidden"
-        style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-      >
-        {/* Table header */}
-        <div className="px-6 py-4 flex items-center justify-between" style={{ borderBottom: '1px solid var(--pos-border)' }}>
-          <h3 className="text-xs font-semibold uppercase tracking-widest" style={{ color: 'var(--pos-t3)' }}>
-            Transacties
-          </h3>
-          <span className="rap-mono text-xs" style={{ color: 'var(--pos-t3)' }}>
-            {transacties.length} records
-          </span>
-        </div>
-
-        {transacties.length === 0 ? (
-          <div className="py-16 text-center">
-            <ShoppingCart size={32} className="mx-auto mb-3" style={{ color: 'var(--pos-t4)' }} />
-            <p className="text-sm" style={{ color: 'var(--pos-t3)' }}>
-              Geen transacties in deze periode
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--pos-border)' }}>
-                  {[
-                    { label: 'Datum', align: 'left' },
-                    { label: 'Tijd', align: 'left' },
-                    { label: 'ID', align: 'left' },
-                    { label: 'Medewerker', align: 'left' },
-                    { label: 'Methode', align: 'left' },
-                    { label: 'Producten', align: 'left' },
-                    { label: 'BTW', align: 'right' },
-                    { label: 'Totaal', align: 'right' },
-                    { label: '', align: 'right' },
-                  ].map((h) => (
-                    <th
-                      key={h.label}
-                      className={`px-4 py-3 text-[10px] font-semibold uppercase tracking-widest whitespace-nowrap text-${h.align}`}
-                      style={{ color: 'var(--pos-t4)' }}
-                    >
-                      {h.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {transacties.map((t) => {
-                  const isRefund = t.isTerugboeking
-                  const isRefunded = t.isTerugGeboekt
-                  return (
-                    <tr
-                      key={t.id}
-                      className="group transition-colors"
-                      style={{ borderBottom: '1px solid rgba(255,255,255,0.03)' }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.backgroundColor = isRefund
-                          ? 'rgba(239,68,68,0.05)'
-                          : 'rgba(37,99,235,0.04)'
-                      }}
-                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
-                    >
-                      <td className="px-4 py-3 text-xs rap-mono whitespace-nowrap" style={{ color: 'var(--pos-t3)' }}>
-                        {formatDatum(t.tijdstip)}
-                      </td>
-                      <td className="px-4 py-3 text-xs rap-mono font-medium whitespace-nowrap" style={{ color: 'var(--pos-t2)' }}>
-                        {formatTijd(t.tijdstip)}
-                      </td>
-                      <td className="px-4 py-3 text-[10px] rap-mono whitespace-nowrap" style={{ color: 'var(--pos-t4)' }}>
-                        {t.id}
-                      </td>
-                      <td className="px-4 py-3 text-sm" style={{ color: 'var(--pos-t3)' }}>
-                        {t.medewerker ?? <span style={{ color: 'var(--pos-t4)' }}>—</span>}
-                      </td>
-                      <td className="px-4 py-3">
-                        {isRefund ? (
-                          <span
-                            className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
-                            style={{ backgroundColor: 'rgba(239,68,68,0.15)', color: '#ef4444' }}
-                          >
-                            Terugboeking
-                          </span>
-                        ) : (
-                          <PayBadge methode={t.betaalmethode} />
-                        )}
-                      </td>
-                      <td
-                        className="px-4 py-3 text-xs max-w-[140px] truncate"
-                        style={{ color: isRefund ? '#ef4444' : 'var(--pos-t3)' }}
-                      >
-                        {t.regels.map((r) => `${r.aantal}× ${r.naam}`).join(', ')}
-                      </td>
-                      <td
-                        className="px-4 py-3 text-xs rap-mono text-right whitespace-nowrap"
-                        style={{ color: isRefund ? '#ef4444' : 'var(--pos-t3)' }}
-                      >
-                        {fmt(t.btw)}
-                      </td>
-                      <td
-                        className="px-4 py-3 text-sm rap-mono font-bold text-right whitespace-nowrap"
-                        style={{
-                          color: isRefund
-                            ? '#ef4444'
-                            : isRefunded
-                            ? 'var(--pos-t4)'
-                            : 'var(--pos-t1)',
-                          textDecoration: isRefunded && !isRefund ? 'line-through' : 'none',
-                        }}
-                      >
-                        {fmt(t.totaal)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <button
-                          onClick={() => setGeselecteerd(t)}
-                          className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors opacity-0 group-hover:opacity-100"
-                          style={{ color: 'var(--pos-t3)' }}
-                          onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(37,99,235,0.12)'; e.currentTarget.style.color = 'var(--pos-amber)' }}
-                          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                          title="Bekijken"
-                        >
-                          <Eye size={13} />
-                        </button>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-              <tfoot>
-                <tr style={{ borderTop: '2px solid var(--pos-border)', backgroundColor: 'rgba(255,255,255,0.02)' }}>
-                  <td colSpan={6} className="px-4 py-3 text-xs font-semibold uppercase tracking-widest" style={{ color: 'var(--pos-t3)' }}>
-                    Totaal — {transacties.length} transacties
-                  </td>
-                  <td className="px-4 py-3 text-sm rap-mono font-semibold text-right whitespace-nowrap" style={{ color: 'var(--pos-t2)' }}>
-                    {fmt(totaalBtw)}
-                  </td>
-                  <td className="px-4 py-3 text-base rap-mono font-bold text-right whitespace-nowrap" style={{ color: 'var(--pos-amber)' }}>
-                    {fmt(totaalOmzet)}
-                  </td>
-                  <td />
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {geselecteerd && (
-        <TransactieModal
-          transactie={geselecteerd}
-          onSluiten={() => setGeselecteerd(null)}
-          onTerugboeken={() => terugboekenTransactie(geselecteerd.id)}
-        />
-      )}
-    </>
-  )
-}
-
-// ─── employee stats ───────────────────────────────────────────────────────────
-
-function MedewerkerStats({ transacties }: { transacties: Transactie[] }) {
-  const { medewerkers } = usePersoneelStore()
-
-  const stats = useMemo(() => {
-    const map: Record<string, { omzet: number; aantal: number }> = {}
-    for (const t of transacties) {
-      if (t.isTerugboeking) continue
-      const key = t.medewerker ?? 'Onbekend'
-      map[key] = map[key] ?? { omzet: 0, aantal: 0 }
-      map[key]!.omzet += t.totaal
-      map[key]!.aantal += 1
+  const dagen = useMemo(() => {
+    const gesorteerd = [...transacties].sort((a, b) => b.tijdstip.localeCompare(a.tijdstip))
+    const zichtbaar = toonAlles ? gesorteerd : gesorteerd.slice(0, LIMIET)
+    const groepen: { dag: string; datum: Date; items: Transactie[]; totaal: number }[] = []
+    for (const t of zichtbaar) {
+      const d = new Date(t.tijdstip)
+      const sleutel = d.toDateString()
+      let g = groepen[groepen.length - 1]
+      if (!g || g.dag !== sleutel) { g = { dag: sleutel, datum: d, items: [], totaal: 0 }; groepen.push(g) }
+      g.items.push(t)
+      g.totaal += t.totaal
     }
-    return Object.entries(map)
-      .map(([naam, s]) => ({ naam, ...s }))
-      .sort((a, b) => b.omzet - a.omzet)
-  }, [transacties])
+    return groepen
+  }, [transacties, toonAlles])
 
-  return (
-    <div
-      className="rap-animate rap-animate-6 rounded-2xl p-6"
-      style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-    >
-      <div className="flex items-center justify-between mb-6">
-        <h3 className="text-xs font-semibold uppercase tracking-widest flex items-center gap-2" style={{ color: 'var(--pos-t3)' }}>
-          <User size={13} />
-          Medewerkers
-        </h3>
-        {stats.length > 0 && stats[0] && (
-          <div className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--pos-amber)' }}>
-            <Trophy size={12} />
-            <span className="font-semibold">{stats[0].naam}</span>
-          </div>
-        )}
-      </div>
-
-      {stats.length === 0 ? (
-        <div className="flex items-center justify-center h-24 text-sm" style={{ color: 'var(--pos-t4)' }}>
-          Nog geen transactiedata
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {stats.map((s, i) => {
-            const medewerker = medewerkers.find((m) => m.naam.split(' ')[0] === s.naam)
-            const kleur = medewerker?.kleur ?? (i === 0 ? '#3B82F6' : 'var(--pos-t3)')
-            const maxOmzet = stats[0]?.omzet ?? 1
-            const breedte = (s.omzet / maxOmzet) * 100
-            return (
-              <div key={s.naam} className="flex items-center gap-4">
-                <div className="w-6 text-center">
-                  {i === 0 ? (
-                    <Trophy size={14} className="mx-auto" style={{ color: 'var(--pos-amber)' }} />
-                  ) : (
-                    <span className="text-xs rap-mono font-bold" style={{ color: 'var(--pos-t4)' }}>
-                      {i + 1}
-                    </span>
-                  )}
-                </div>
-                <div
-                  className="w-7 h-7 rounded-lg flex items-center justify-center text-white text-[10px] font-black shrink-0"
-                  style={{ backgroundColor: kleur }}
-                >
-                  {s.naam.slice(0, 2).toUpperCase()}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-sm font-semibold truncate" style={{ color: 'var(--pos-t2)' }}>
-                      {s.naam}
-                    </span>
-                    <span className="rap-mono text-sm font-bold ml-2 shrink-0" style={{ color: 'var(--pos-t1)' }}>
-                      {fmt(s.omzet)}
-                    </span>
-                  </div>
-                  <div className="h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--pos-border)' }}>
-                    <div
-                      className="rap-hbar-fill h-full rounded-full"
-                      style={{
-                        width: `${breedte}%`,
-                        backgroundColor: kleur,
-                        animationDelay: `${0.4 + i * 0.07}s`,
-                      }}
-                    />
-                  </div>
-                  <p className="text-[11px] mt-0.5" style={{ color: 'var(--pos-t3)' }}>
-                    {s.aantal} transacties
-                  </p>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </div>
-  )
-}
-
-// ─── day closing tab ──────────────────────────────────────────────────────────
-
-function DagafsluitingenTab({ alleTransacties }: { alleTransacties: Transactie[] }) {
-  const { afsluitingen, voegAfsluitingToe, verwijderAfsluiting } = useDagafsluitingStore()
-  const [toonBevestig, setToonBevestig] = useState(false)
-  const [openId, setOpenId] = useState<string | null>(null)
-
-  const today = new Date()
-  const vandaag = alleTransacties.filter((t) => {
-    if (t.isTerugboeking) return false
-    const d = new Date(t.tijdstip)
-    return (
-      d.getFullYear() === today.getFullYear() &&
-      d.getMonth() === today.getMonth() &&
-      d.getDate() === today.getDate()
-    )
-  })
-  const todayOmzet      = vandaag.reduce((s, t) => s + t.totaal, 0)
-  const todayContant    = vandaag.filter((t) => t.betaalmethode === 'contant').reduce((s, t) => s + t.totaal, 0)
-  const todayPin        = vandaag.filter((t) => t.betaalmethode === 'pin').reduce((s, t) => s + t.totaal, 0)
-  const todayCadeaubon  = vandaag.filter((t) => t.betaalmethode === 'cadeaubon').reduce((s, t) => s + t.totaal, 0)
-  const todayBtw        = vandaag.reduce((s, t) => s + t.btw, 0)
-
-  function maakAfsluiting() {
-    const afsluiting: Dagafsluiting = {
-      id: `DAG-${Date.now()}`,
-      datum: today.toISOString().slice(0, 10),
-      tijdstip: new Date().toISOString(),
-      aantalTransacties: vandaag.length,
-      omzet: todayOmzet,
-      contant: todayContant,
-      pin: todayPin,
-      cadeaubon: todayCadeaubon,
-      btw: todayBtw,
-    }
-    voegAfsluitingToe(afsluiting)
-    setToonBevestig(false)
+  if (transacties.length === 0) {
+    return <div className="card"><EmptyState icon={<Receipt size={28} />} title="Geen verkopen" text="In deze periode is nog niets verkocht." /></div>
   }
 
-  function printAfsluiting(a: Dagafsluiting) {
-    const w = window.open('', '_blank', 'width=400,height=600')
-    if (!w) return
-    w.document.write(`<!DOCTYPE html><html><head><title>Dagafsluiting ${a.datum}</title>
-      <style>body{font-family:monospace;font-size:13px;padding:16px;max-width:320px}
-      h1{font-size:16px;font-weight:900;margin-bottom:8px}
-      .row{display:flex;justify-content:space-between;margin-bottom:4px}
-      .total{font-weight:900;font-size:15px;border-top:2px solid #000;margin-top:8px;padding-top:8px}
-      .divider{border-top:1px dashed #999;margin:8px 0}
-      </style></head><body>
-      <h1>DAGAFSLUITING</h1>
-      <div class="row"><span>Datum</span><span>${formatDatumLang(a.datum)}</span></div>
-      <div class="row"><span>Tijdstip afsluiting</span><span>${formatTijd(a.tijdstip)}</span></div>
-      <div class="divider"></div>
-      <div class="row"><span>Transacties</span><span>${a.aantalTransacties}</span></div>
-      <div class="divider"></div>
-      <div class="row"><span>Contant</span><span>${fmt(a.contant)}</span></div>
-      <div class="row"><span>PIN</span><span>${fmt(a.pin)}</span></div>
-      <div class="row"><span>Cadeaubon</span><span>${fmt(a.cadeaubon)}</span></div>
-      <div class="divider"></div>
-      <div class="row"><span>BTW</span><span>${fmt(a.btw)}</span></div>
-      <div class="row total"><span>TOTAAL OMZET</span><span>${fmt(a.omzet)}</span></div>
-      </body></html>`)
-    w.document.close()
-    setTimeout(() => w.print(), 300)
-  }
-
-  const statCards = [
-    { label: 'Transacties', value: String(vandaag.length), mono: true },
-    { label: 'Contant',     value: fmt(todayContant),      mono: true },
-    { label: 'PIN',         value: fmt(todayPin),          mono: true },
-    { label: 'Omzet',       value: fmt(todayOmzet),        mono: true, accent: true },
-  ]
-
   return (
-    <div className="space-y-5">
-      {/* Today */}
-      <div
-        className="rap-animate rounded-2xl p-6 relative overflow-hidden"
-        style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-      >
-        <div className="absolute top-0 left-0 right-0 h-[2px]" style={{ background: 'linear-gradient(to right, var(--pos-amber), var(--pos-amber-h))' }} />
-        <div className="flex items-start justify-between mb-5">
-          <div>
-            <h3 className="font-bold text-base" style={{ color: 'var(--pos-t1)' }}>Vandaag afsluiten</h3>
-            <p className="text-sm mt-0.5" style={{ color: 'var(--pos-t3)' }}>{formatDatumLang(today.toISOString())}</p>
+    <div className="space-y-6">
+      {dagen.map((g) => (
+        <section key={g.dag}>
+          <div className="flex items-baseline justify-between px-4 mb-2">
+            <h3 className="t-overline capitalize">{datumLang(g.datum)}</h3>
+            <span className="t-footnote font-semibold tabular-nums text-[var(--label-2)]">{fmtEuro(g.totaal)}</span>
           </div>
-          <button
-            onClick={() => setToonBevestig(true)}
-            disabled={vandaag.length === 0}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm transition-all active:scale-95"
-            style={
-              vandaag.length > 0
-                ? { backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }
-                : { backgroundColor: 'var(--pos-elevated)', color: 'var(--pos-t4)', cursor: 'not-allowed' }
-            }
-            onMouseEnter={(e) => { if (vandaag.length > 0) e.currentTarget.style.backgroundColor = 'var(--pos-amber-h)' }}
-            onMouseLeave={(e) => { if (vandaag.length > 0) e.currentTarget.style.backgroundColor = 'var(--pos-amber)' }}
-          >
-            <Lock size={14} /> Dag afsluiten
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {statCards.map(({ label, value, mono, accent }) => (
-            <div
-              key={label}
-              className="rounded-xl px-4 py-3"
-              style={
-                accent
-                  ? { backgroundColor: 'rgba(37,99,235,0.12)', border: '1px solid rgba(37,99,235,0.2)' }
-                  : { backgroundColor: 'var(--pos-panel)', border: '1px solid var(--pos-hover)' }
-              }
-            >
-              <p className="text-[11px] font-semibold uppercase tracking-wider mb-1" style={{ color: 'var(--pos-t3)' }}>{label}</p>
-              <p
-                className={`text-lg font-bold tabular-nums ${mono ? 'rap-mono' : ''}`}
-                style={{ color: accent ? 'var(--pos-amber)' : 'var(--pos-t1)' }}
-              >
-                {value}
-              </p>
-            </div>
-          ))}
-        </div>
-
-        {toonBevestig && (
-          <div
-            className="mt-5 rounded-2xl p-4"
-            style={{ backgroundColor: 'rgba(37,99,235,0.08)', border: '1px solid rgba(37,99,235,0.2)' }}
-          >
-            <p className="text-sm font-semibold mb-3" style={{ color: 'var(--pos-amber)' }}>
-              Dagafsluiting aanmaken voor {formatDatumLang(today.toISOString())}?
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                onClick={() => setToonBevestig(false)}
-                className="py-2.5 rounded-xl font-semibold text-sm transition-colors"
-                style={{ backgroundColor: 'var(--pos-elevated)', color: 'var(--pos-t2)', border: '1px solid var(--pos-border)' }}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-t4)' }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-elevated)' }}
-              >
-                Annuleren
-              </button>
-              <button
-                onClick={maakAfsluiting}
-                className="py-2.5 rounded-xl font-semibold text-sm transition-colors"
-                style={{ backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber-h)' }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber)' }}
-              >
-                Bevestigen
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Past closings */}
-      <div
-        className="rap-animate rap-animate-2 rounded-2xl overflow-hidden"
-        style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-      >
-        <div className="px-6 py-4" style={{ borderBottom: '1px solid var(--pos-border)' }}>
-          <h3 className="text-xs font-semibold uppercase tracking-widest" style={{ color: 'var(--pos-t3)' }}>
-            Vorige afsluitingen
-          </h3>
-        </div>
-
-        {afsluitingen.length === 0 ? (
-          <div className="py-16 text-center">
-            <FileText size={32} className="mx-auto mb-3" style={{ color: 'var(--pos-t4)' }} />
-            <p className="text-sm" style={{ color: 'var(--pos-t3)' }}>Nog geen afsluitingen</p>
-          </div>
-        ) : (
-          <div>
-            {afsluitingen.map((a, idx) => {
-              const isOpen = openId === a.id
+          <div className="card overflow-hidden divide-y divide-[var(--separator)]">
+            {g.items.map((t) => {
+              const m = t.betaalmethode ? METHODE[t.betaalmethode] : undefined
+              const Icoon = t.isTerugboeking ? RotateCcw : m?.icon ?? Receipt
               return (
-                <div key={a.id} style={{ borderBottom: idx < afsluitingen.length - 1 ? '1px solid var(--pos-hover)' : 'none' }}>
-                  <div
-                    className="flex items-center gap-4 px-6 py-4 transition-colors group"
-                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(37,99,235,0.04)' }}
-                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setGekozen(t)}
+                  className="w-full flex items-center gap-3 px-4 min-h-[60px] py-2 text-left hover:bg-[var(--fill-3)] active:bg-[var(--fill-2)] transition-colors"
+                >
+                  <span className="t-subhead tabular-nums text-[var(--label-3)] w-11 shrink-0">{tijd(t.tijdstip)}</span>
+                  <span
+                    className="w-8 h-8 rounded-full grid place-items-center shrink-0"
+                    style={{
+                      background: t.isTerugboeking ? 'var(--red-tint)' : m?.tone === 'green' ? 'var(--green-tint)' : m?.tone === 'orange' ? 'var(--orange-tint)' : 'var(--accent-tint)',
+                      color: t.isTerugboeking ? 'var(--red)' : m?.tone === 'green' ? 'var(--green)' : m?.tone === 'orange' ? 'var(--orange)' : 'var(--accent-text)',
+                    }}
                   >
-                    <div className="flex-1 min-w-0">
-                      <p className="font-semibold text-sm" style={{ color: 'var(--pos-t1)' }}>
-                        {formatDatumLang(a.datum)}
-                      </p>
-                      <p className="text-xs mt-0.5 rap-mono" style={{ color: 'var(--pos-t3)' }}>
-                        {a.aantalTransacties} transacties · {formatTijd(a.tijdstip)}
-                      </p>
-                    </div>
-                    <span className="rap-mono text-lg font-bold tabular-nums" style={{ color: 'var(--pos-amber)' }}>
-                      {fmt(a.omzet)}
+                    <Icoon size={15} />
+                  </span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block t-subhead text-[var(--label)] truncate">
+                      {t.regels.map((r) => `${r.aantal}× ${r.naam}`).join(', ')}
                     </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        onClick={() => setOpenId(isOpen ? null : a.id)}
-                        className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors"
-                        style={{ color: 'var(--pos-t3)' }}
-                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-hover)'; e.currentTarget.style.color = 'var(--pos-t2)' }}
-                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                      >
-                        {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                      </button>
-                      <button
-                        onClick={() => printAfsluiting(a)}
-                        className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors"
-                        style={{ color: 'var(--pos-t3)' }}
-                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(37,99,235,0.12)'; e.currentTarget.style.color = 'var(--pos-amber)' }}
-                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                      >
-                        <Printer size={13} />
-                      </button>
-                      <button
-                        onClick={() => verwijderAfsluiting(a.id)}
-                        className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors"
-                        style={{ color: 'var(--pos-t3)' }}
-                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.15)'; e.currentTarget.style.color = '#ef4444' }}
-                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                      >
-                        <X size={13} />
-                      </button>
-                    </div>
-                  </div>
-                  {isOpen && (
-                    <div
-                      className="px-6 pb-4 grid grid-cols-2 sm:grid-cols-4 gap-3"
-                      style={{ backgroundColor: 'var(--pos-panel)', borderTop: '1px solid var(--pos-border)' }}
-                    >
-                      {[
-                        { label: 'Contant',   value: fmt(a.contant) },
-                        { label: 'PIN',       value: fmt(a.pin) },
-                        { label: 'Cadeaubon', value: fmt(a.cadeaubon) },
-                        { label: 'BTW',       value: fmt(a.btw) },
-                      ].map(({ label, value }) => (
-                        <div
-                          key={label}
-                          className="rounded-xl px-3 py-2.5 mt-3"
-                          style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-                        >
-                          <p className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--pos-t3)' }}>{label}</p>
-                          <p className="text-sm font-bold rap-mono mt-0.5" style={{ color: 'var(--pos-t1)' }}>{value}</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                    <span className="block t-footnote text-[var(--label-3)] truncate">
+                      {t.bestelnummer != null && !t.isTerugboeking ? `Nr. ${t.bestelnummer} · ` : ''}
+                      {t.isTerugboeking ? 'Terugboeking' : m?.label ?? '—'}{t.medewerker ? ` · ${t.medewerker}` : ''}
+                    </span>
+                  </span>
+                  <span
+                    className={`t-headline tabular-nums shrink-0 ${t.isTerugGeboekt ? 'line-through text-[var(--label-4)]' : ''}`}
+                    style={{ color: t.isTerugboeking ? 'var(--red)' : undefined }}
+                  >
+                    {fmtEuro(t.totaal)}
+                  </span>
+                  <ChevronRight size={17} className="text-[var(--label-4)] shrink-0" />
+                </button>
               )
             })}
           </div>
-        )}
-      </div>
+        </section>
+      ))}
+      {!toonAlles && transacties.length > LIMIET && (
+        <div className="text-center">
+          <Button variant="tinted" onClick={() => setToonAlles(true)}>Alle {transacties.length} verkopen tonen</Button>
+        </div>
+      )}
+      {gekozen && <TransactieSheet t={gekozen} onSluit={() => setGekozen(null)} />}
     </div>
   )
 }
 
-// ─── main page ────────────────────────────────────────────────────────────────
-
-type Snelkeuze    = 'vandaag' | 'week' | 'maand' | 'custom'
-type RapportageTab = 'overzicht' | 'dagafsluitingen'
+// ─── pagina ───────────────────────────────────────────────────────────────────
 
 export function RapportagesPage() {
-  const { filterTransacties, transacties } = useTransactieStore()
+  const transacties = useTransactieStore((s) => s.transacties)
+  const filterTransacties = useTransactieStore((s) => s.filterTransacties)
+  const laden = useTransactieStore((s) => s.laden)
+  const laadFout = useTransactieStore((s) => s.laadFout)
+  const laadPeriode = useTransactieStore((s) => s.laadPeriode)
+  const currentStoreId = useAppStore((s) => s.currentStoreId)
+  const medewerkers = usePersoneelStore((s) => s.medewerkers)
+  const categorieLijst = useCategorieStore((s) => s.categorieen)
+  const productLijst = useProductStore((s) => s.producten)
 
-  const today = new Date()
-  const [van,        setVan]        = useState<Date>(startVanDag(today))
-  const [tot,        setTot]        = useState<Date>(eindVanDag(today))
-  const [snelkeuze,  setSnelkeuze]  = useState<Snelkeuze>('vandaag')
-  const [tab,        setTab]        = useState<RapportageTab>('overzicht')
+  const [maat, setMaat] = useState<Maat>('omzet')
+  const [gekozenProduct, setGekozenProduct] = useState<string | null>(null)
 
-  function kiesVandaag()   { setVan(startVanDag(today));   setTot(eindVanDag(today)); setSnelkeuze('vandaag') }
-  function kiesDezWeek()   { setVan(startVanWeek(today));  setTot(eindVanDag(today)); setSnelkeuze('week') }
-  function kiesDezeMaand() { setVan(startVanMaand(today)); setTot(eindVanDag(today)); setSnelkeuze('maand') }
+  const [snel, setSnel] = useState<Snelkeuze>('vandaag')
+  const [van, setVan] = useState(() => startVanDag(new Date()))
+  const [tot, setTot] = useState(() => eindVanDag(new Date()))
+
+  function kies(k: Snelkeuze) {
+    const nu = new Date()
+    setSnel(k)
+    if (k === 'vandaag') { setVan(startVanDag(nu)); setTot(eindVanDag(nu)) }
+    if (k === 'gisteren') { const g = new Date(nu); g.setDate(nu.getDate() - 1); setVan(startVanDag(g)); setTot(eindVanDag(g)) }
+    if (k === 'week') { setVan(startVanWeek(nu)); setTot(eindVanDag(nu)) }
+    if (k === 'maand') { setVan(startVanMaand(nu)); setTot(eindVanDag(nu)) }
+  }
+
+  // Periode ophalen uit Supabase; op de kassa vult dit alleen aan, offline blijft de lokale data staan
+  useEffect(() => {
+    if (currentStoreId) void laadPeriode(currentStoreId, van, tot)
+  }, [currentStoreId, van, tot, laadPeriode])
 
   const gefilterd = useMemo(
     () => filterTransacties(van, tot),
@@ -1118,302 +652,450 @@ export function RapportagesPage() {
     [van, tot, filterTransacties, transacties],
   )
 
-  const totaleOmzet      = gefilterd.reduce((s, t) => s + t.totaal, 0)
-  const aantalTransacties = gefilterd.length
-  const gemiddeld        = aantalTransacties > 0 ? totaleOmzet / aantalTransacties : 0
-  const totaleBtw        = gefilterd.reduce((s, t) => s + t.btw, 0)
+  const cijfers = useMemo(() => {
+    const verkopen = gefilterd.filter((t) => !t.isTerugboeking)
+    const omzet = gefilterd.reduce((s, t) => s + t.totaal, 0)
+    const btw = gefilterd.reduce((s, t) => s + t.btw, 0)
+    const perMethode: Record<string, number> = {}
+    for (const t of gefilterd) {
+      const k = t.betaalmethode ?? 'contant'
+      // Gesplitst: het contante deel telt als contant, het pindeel als pin
+      if (k === 'gesplitst' && t.contantCents != null && t.pinCents != null) {
+        perMethode.contant = (perMethode.contant ?? 0) + t.contantCents / 100
+        perMethode.pin = (perMethode.pin ?? 0) + t.pinCents / 100
+        continue
+      }
+      perMethode[k] = (perMethode[k] ?? 0) + t.totaal
+    }
+    const terug = gefilterd.filter((t) => t.isTerugboeking)
+    return {
+      omzet, btw, aantal: verkopen.length,
+      gemiddeld: verkopen.length ? omzet / verkopen.length : 0,
+      perMethode,
+      terugAantal: terug.length,
+      terugBedrag: terug.reduce((s, t) => s + t.totaal, 0),
+    }
+  }, [gefilterd])
+
+  const eenDag = startVanDag(van).getTime() === startVanDag(tot).getTime()
+
+  // ── productresultaten ──
+  const kgNamen = useMemo(() => new Set(productLijst.filter((p) => p.prijsType === 'kg').map((p) => p.naam)), [productLijst])
+  const isKgRegel = (naam: string, aantal: number) => kgNamen.has(naam) || !Number.isInteger(aantal)
+  /** Stuks in een regel: kg-regel telt als 1 product, terugboeking telt negatief */
+  const stuksVan = (t: Transactie, r: Transactie['regels'][number]) =>
+    (t.isTerugboeking ? -1 : 1) * (isKgRegel(r.naam, r.aantal) ? 1 : r.aantal)
+
+  const productStats = useMemo<ProductStat[]>(() => {
+    const m = new Map<string, ProductStat & { bonIds: Set<string> }>()
+    for (const t of gefilterd) for (const r of t.regels) {
+      const e = m.get(r.naam) ?? { naam: r.naam, categorie: r.categorie || 'Overig', aantal: 0, omzet: 0, isKg: false, bonnen: 0, bonIds: new Set<string>() }
+      e.aantal += (t.isTerugboeking ? -1 : 1) * r.aantal
+      e.omzet += r.prijs * r.aantal
+      e.isKg = e.isKg || isKgRegel(r.naam, r.aantal)
+      if (!t.isTerugboeking) e.bonIds.add(t.id)
+      m.set(r.naam, e)
+    }
+    return [...m.values()]
+      .map(({ bonIds, ...s }) => ({ ...s, bonnen: bonIds.size, aantal: Math.round(s.aantal * 1000) / 1000 }))
+      .filter((s) => Math.abs(s.aantal) > 0.0005 || Math.abs(s.omzet) > 0.005)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gefilterd, kgNamen])
+
+  const totaalStuks = useMemo(
+    () => gefilterd.reduce((s, t) => s + t.regels.reduce((x, r) => x + stuksVan(t, r), 0), 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [gefilterd, kgNamen],
+  )
+  const gekozenStat = gekozenProduct ? productStats.find((s) => s.naam === gekozenProduct) ?? null : null
+  // Gekozen product valt weg bij een andere periode zonder die verkopen
+  useEffect(() => {
+    if (gekozenProduct && !productStats.some((s) => s.naam === gekozenProduct)) setGekozenProduct(null)
+  }, [gekozenProduct, productStats])
+
+  const kleurVan = useMemo(() => {
+    const m = new Map(categorieLijst.map((c) => [c.naam, c.kleur]))
+    return (naam: string) => m.get(naam) ?? '#8E8E93'
+  }, [categorieLijst])
+
+  const staven = useMemo<Staaf[]>(() => {
+    // Stuks in een transactie: alle producten, of alleen het gekozen product (dan in kg bij kg-producten)
+    const stuksIn = (t: Transactie) => gekozenProduct
+      ? t.regels.filter((r) => r.naam === gekozenProduct).reduce((s, r) => s + (t.isTerugboeking ? -1 : 1) * r.aantal, 0)
+      : t.regels.reduce((s, r) => s + stuksVan(t, r), 0)
+    const omzetIn = (t: Transactie) => gekozenProduct
+      ? t.regels.filter((r) => r.naam === gekozenProduct).reduce((s, r) => s + r.prijs * r.aantal, 0)
+      : t.totaal
+    const telt = (t: Transactie) => !t.isTerugboeking && (!gekozenProduct || t.regels.some((r) => r.naam === gekozenProduct))
+
+    if (eenDag) {
+      // Per uur, alleen de uren waarin de truck open was (met marge)
+      const perUur = Array.from({ length: 24 }, () => ({ w: 0, n: 0, s: 0 }))
+      for (const t of gefilterd) {
+        const u = new Date(t.tijdstip).getHours()
+        perUur[u]!.w += omzetIn(t)
+        perUur[u]!.s += stuksIn(t)
+        if (telt(t)) perUur[u]!.n += 1
+      }
+      const actief = perUur.map((x, i) => (x.n || x.w ? i : -1)).filter((i) => i >= 0)
+      const begin = actief.length ? Math.max(0, Math.min(...actief) - 1) : 10
+      const eind = actief.length ? Math.min(23, Math.max(...actief) + 1) : 21
+      const nuUur = new Date().getHours()
+      const isVandaag = startVanDag(van).getTime() === startVanDag(new Date()).getTime()
+      return perUur.slice(begin, eind + 1).map((x, j) => {
+        const u = begin + j
+        return { label: String(u), tip: `${u}:00–${u + 1}:00`, waarde: x.w, aantal: x.n, stuks: x.s, nadruk: isVandaag && u === nuUur }
+      })
+    }
+    // Per dag over de periode
+    const perDag = new Map<string, Transactie[]>()
+    for (const t of gefilterd) {
+      const k = new Date(t.tijdstip).toDateString()
+      perDag.set(k, [...(perDag.get(k) ?? []), t])
+    }
+    const lijst: Staaf[] = []
+    const d = startVanDag(van)
+    const laatste = startVanDag(tot).getTime()
+    let veiligheid = 0
+    while (d.getTime() <= laatste && veiligheid++ < 400) {
+      const sleutel = d.toDateString()
+      const dagT = perDag.get(sleutel) ?? []
+      lijst.push({
+        label: lijstLabel(d, laatste - startVanDag(van).getTime() > 8 * 864e5),
+        tip: datumLang(d),
+        waarde: dagT.reduce((s, t) => s + omzetIn(t), 0),
+        aantal: dagT.filter(telt).length,
+        stuks: dagT.reduce((s, t) => s + stuksIn(t), 0),
+        nadruk: sleutel === new Date().toDateString(),
+      })
+      d.setDate(d.getDate() + 1)
+    }
+    return lijst
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gefilterd, eenDag, van, tot, gekozenProduct, kgNamen])
+
+  // Producten per dag (alleen bij meer dan één dag), nieuwste bovenaan
+  const dagRijen = useMemo<DagRij[]>(() => {
+    if (eenDag) return []
+    const m = new Map<string, { datum: Date; verkopen: number; stuks: number; omzet: number; per: Map<string, number> }>()
+    for (const t of gefilterd) {
+      const d = startVanDag(new Date(t.tijdstip))
+      const k = d.toDateString()
+      const e = m.get(k) ?? { datum: d, verkopen: 0, stuks: 0, omzet: 0, per: new Map<string, number>() }
+      if (!t.isTerugboeking) e.verkopen += 1
+      e.omzet += t.totaal
+      for (const r of t.regels) {
+        const s = stuksVan(t, r)
+        e.stuks += s
+        e.per.set(r.naam, (e.per.get(r.naam) ?? 0) + s)
+      }
+      m.set(k, e)
+    }
+    return [...m.values()]
+      .sort((a, b) => b.datum.getTime() - a.datum.getTime())
+      .map((e) => {
+        const top = [...e.per.entries()].sort((a, b) => b[1] - a[1])[0]
+        return { datum: e.datum, verkopen: e.verkopen, stuks: e.stuks, omzet: e.omzet, top: top && top[1] > 0 ? `${top[0]} (${getal(top[1])})` : null }
+      })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gefilterd, eenDag, kgNamen])
+
+  // Drukte-raster weekdag × uur (alleen bij meer dan één dag)
+  const drukte = useMemo(() => {
+    if (eenDag) return null
+    const verkopen = gefilterd.filter((t) => !t.isTerugboeking)
+    if (verkopen.length === 0) return null
+    const urenSet = new Set(verkopen.map((t) => new Date(t.tijdstip).getHours()))
+    const min = Math.min(...urenSet), max = Math.max(...urenSet)
+    const uren = Array.from({ length: max - min + 1 }, (_, i) => min + i)
+    const raster = WEEKDAGEN.map(() => uren.map(() => 0))
+    for (const t of verkopen) {
+      const d = new Date(t.tijdstip)
+      const rij = raster[weekdag(d)]
+      const j = d.getHours() - min
+      if (rij) rij[j] = (rij[j] ?? 0) + 1
+    }
+    return { raster, uren }
+  }, [gefilterd, eenDag])
+
+  const perCategorie = useMemo(() => {
+    const m: Record<string, { w: number; n: number }> = {}
+    for (const t of gefilterd) for (const r of t.regels) {
+      const k = r.categorie || 'Overig'
+      m[k] = m[k] ?? { w: 0, n: 0 }
+      m[k]!.w += r.prijs * r.aantal
+      m[k]!.n += t.isTerugboeking ? -r.aantal : r.aantal
+    }
+    return Object.entries(m).map(([naam, x]) => ({ naam, waarde: x.w, sub: `${Math.round(x.n * 100) / 100} st.` })).sort((a, b) => b.waarde - a.waarde)
+  }, [gefilterd])
+
+  const perMedewerker = useMemo(() => {
+    const m: Record<string, { w: number; n: number }> = {}
+    for (const t of gefilterd) {
+      const k = t.medewerker ?? 'Onbekend'
+      m[k] = m[k] ?? { w: 0, n: 0 }
+      m[k]!.w += t.totaal
+      if (!t.isTerugboeking) m[k]!.n += 1
+    }
+    return Object.entries(m).sort((a, b) => b[1].w - a[1].w).map(([naam, x], i) => {
+      const mw = medewerkers.find((y) => y.naam.split(' ')[0] === naam)
+      return {
+        naam, waarde: x.w, sub: `${x.n} verkopen`,
+        voor: (
+          <span className="relative">
+            <Avatar naam={naam} initialen={mw?.initialen ?? naam.slice(0, 2).toUpperCase()} kleur={mw?.kleur ?? '#8E8E93'} size={34} />
+            {i === 0 && x.w > 0 && <Trophy size={13} className="absolute -top-1 -right-1 text-[var(--orange)] bg-[var(--surface)] rounded-full p-[1px]" />}
+          </span>
+        ),
+      }
+    })
+  }, [gefilterd, medewerkers])
+
+  const periodeTekst = eenDag ? datumLang(van) : `${datumKort(van)} – ${datumKort(tot)}`
 
   function exportCsv() {
-    const rows = [
-      ['Datum', 'Tijd', 'Transactie ID', 'Medewerker', 'Producten', 'BTW', 'Totaal'],
-      ...gefilterd.map((t) => [
-        formatDatum(t.tijdstip), formatTijd(t.tijdstip), t.id,
-        t.medewerker ?? '',
+    const getal = (n: number) => n.toFixed(2).replace('.', ',')
+    const cel = (s: string) => `"${s.replace(/"/g, '""')}"`
+    const rijen = [
+      ['Datum', 'Tijd', 'Bestelnr', 'Afhalen/hier', 'Transactie', 'Medewerker', 'Betaalmethode', 'Contant', 'Pin', 'Producten', 'Btw', 'Totaal', 'Soort'],
+      ...[...gefilterd].sort((a, b) => a.tijdstip.localeCompare(b.tijdstip)).map((t) => [
+        naarInvoer(new Date(t.tijdstip)), tijd(t.tijdstip),
+        t.bestelnummer != null ? String(t.bestelnummer) : '',
+        t.bestelType === 'hier' ? 'Hier eten' : t.bestelType === 'afhalen' ? 'Afhalen' : '',
+        t.id, t.medewerker ?? '',
+        t.betaalmethode ? METHODE[t.betaalmethode]?.label ?? t.betaalmethode : '',
+        t.betaalmethode === 'gesplitst' && t.contantCents != null ? getal(t.contantCents / 100) : t.betaalmethode === 'contant' ? getal(t.totaal) : '',
+        t.betaalmethode === 'gesplitst' && t.pinCents != null ? getal(t.pinCents / 100) : t.betaalmethode === 'pin' ? getal(t.totaal) : '',
         t.regels.map((r) => `${r.aantal}x ${r.naam}`).join(' | '),
-        t.btw.toFixed(2), t.totaal.toFixed(2),
+        getal(t.btw), getal(t.totaal), t.isTerugboeking ? 'Terugboeking' : 'Verkoop',
       ]),
     ]
-    const csv  = rows.map((r) => r.map((c) => `"${c}"`).join(',')).join('\n')
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-    const url  = URL.createObjectURL(blob)
-    const a    = document.createElement('a')
+    // Puntkomma + komma-decimalen + BOM: opent direct goed in Nederlandse Excel
+    const csv = '﻿' + rijen.map((r) => r.map((c) => cel(String(c))).join(';')).join('\r\n')
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }))
+    const a = document.createElement('a')
     a.href = url
-    a.download = `rapportage-${toInputDate(van)}.csv`
+    a.download = `omzet-${naarInvoer(van)}${eenDag ? '' : `-tm-${naarInvoer(tot)}`}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  function exportProductenCsv() {
+    const getal2 = (n: number) => n.toFixed(2).replace('.', ',')
+    const cel = (s: string) => `"${s.replace(/"/g, '""')}"`
+    const rijen = [
+      ['Product', 'Categorie', 'Aantal', 'Eenheid', 'In verkopen', 'Omzet'],
+      ...[...productStats].sort((a, b) => b.omzet - a.omzet).map((s) => [
+        s.naam, s.categorie, s.isKg ? getal2(s.aantal) : String(Math.round(s.aantal)), s.isKg ? 'kg' : 'stuks',
+        String(s.bonnen), getal2(s.omzet),
+      ]),
+    ]
+    const csv = '﻿' + rijen.map((r) => r.map((c) => cel(String(c))).join(';')).join('\r\n')
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `producten-${naarInvoer(van)}${eenDag ? '' : `-tm-${naarInvoer(tot)}`}.csv`
     a.click()
     URL.revokeObjectURL(url)
   }
 
   function exportPdf() {
-    const w = window.open('', '_blank', 'width=800,height=600')
+    const w = window.open('', '_blank', 'width=820,height=640')
     if (!w) return
-    const periodeLabel = `${toInputDate(van)} t/m ${toInputDate(tot)}`
-    const rows = gefilterd.map((t) => `
-      <tr>
-        <td>${formatDatum(t.tijdstip)}</td><td>${formatTijd(t.tijdstip)}</td>
-        <td style="font-size:10px">${t.id}</td>
-        <td>${t.medewerker ?? '—'}</td>
-        <td>${t.betaalmethode ?? '—'}</td>
-        <td style="text-align:right">${fmt(t.btw)}</td>
-        <td style="text-align:right;font-weight:bold">${fmt(t.totaal)}</td>
+    const rijen = [...gefilterd].sort((a, b) => a.tijdstip.localeCompare(b.tijdstip)).map((t) => `
+      <tr${t.isTerugboeking ? ' class="terug"' : ''}>
+        <td>${naarInvoer(new Date(t.tijdstip))}</td><td>${tijd(t.tijdstip)}</td>
+        <td>${escapeHtml(t.medewerker ?? '—')}</td>
+        <td>${escapeHtml(t.isTerugboeking ? 'Terugboeking' : (t.betaalmethode ? METHODE[t.betaalmethode]?.label ?? t.betaalmethode : '—'))}</td>
+        <td class="r">${fmtEuro(t.btw)}</td><td class="r b">${fmtEuro(t.totaal)}</td>
       </tr>`).join('')
-    w.document.write(`<!DOCTYPE html><html><head><title>Rapportage ${periodeLabel}</title>
+    const methodes = Object.entries(cijfers.perMethode).map(([k, v]) =>
+      `<div class="m"><div class="l">${escapeHtml(METHODE[k]?.label ?? k)}</div><div class="v">${fmtEuro(v)}</div></div>`).join('')
+    w.document.write(`<!DOCTYPE html><html lang="nl"><head><meta charset="utf-8"><title>Omzet ${escapeHtml(periodeTekst)}</title>
       <style>
-        body{font-family:Arial,sans-serif;font-size:12px;padding:20px;color:#111}
-        h1{font-size:18px;font-weight:900;margin-bottom:4px}
-        .subtitle{color:#666;font-size:12px;margin-bottom:20px}
-        .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px}
-        .metric{border:1px solid #e5e7eb;border-radius:8px;padding:12px}
-        .metric-label{font-size:10px;color:#666;text-transform:uppercase;margin-bottom:4px}
-        .metric-value{font-size:18px;font-weight:900;font-family:monospace}
-        table{width:100%;border-collapse:collapse;font-size:11px}
-        th{text-align:left;padding:6px 8px;background:#f9fafb;border-bottom:1px solid #e5e7eb;font-size:10px;text-transform:uppercase;color:#6b7280}
-        td{padding:6px 8px;border-bottom:1px solid #f3f4f6}
-        .total-row{background:#f9fafb;font-weight:bold}
-        @media print{body{padding:8px}}
+        body{font-family:-apple-system,'Segoe UI',system-ui,sans-serif;font-size:12px;padding:28px;color:#1d1d1f}
+        h1{font-size:24px;font-weight:700;letter-spacing:-.02em;margin:0}
+        .sub{color:#6e6e73;margin:4px 0 22px}
+        .g{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+        .m{border:1px solid #e5e5ea;border-radius:12px;padding:12px}
+        .l{font-size:10px;color:#6e6e73;text-transform:uppercase;letter-spacing:.04em;font-weight:600}
+        .v{font-size:18px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+        table{width:100%;border-collapse:collapse;margin-top:18px;font-variant-numeric:tabular-nums}
+        th{text-align:left;padding:7px 8px;border-bottom:1px solid #d2d2d7;font-size:10px;text-transform:uppercase;color:#6e6e73;letter-spacing:.04em}
+        td{padding:6px 8px;border-bottom:1px solid #f2f2f7}
+        .r{text-align:right}.b{font-weight:600}.terug td{color:#d70015}
+        tfoot td{font-weight:700;border-top:1.5px solid #1d1d1f;border-bottom:0}
       </style></head><body>
-      <h1>Rapportage</h1>
-      <div class="subtitle">Periode: ${periodeLabel}</div>
-      <div class="metrics">
-        <div class="metric"><div class="metric-label">Totale omzet</div><div class="metric-value">${fmt(totaleOmzet)}</div></div>
-        <div class="metric"><div class="metric-label">Transacties</div><div class="metric-value">${aantalTransacties}</div></div>
-        <div class="metric"><div class="metric-label">Gemiddeld</div><div class="metric-value">${fmt(gemiddeld)}</div></div>
-        <div class="metric"><div class="metric-label">BTW totaal</div><div class="metric-value">${fmt(totaleBtw)}</div></div>
+      <h1>Omzetoverzicht</h1><div class="sub">${escapeHtml(periodeTekst)}</div>
+      <div class="g">
+        <div class="m"><div class="l">Omzet</div><div class="v">${fmtEuro(cijfers.omzet)}</div></div>
+        <div class="m"><div class="l">Verkopen</div><div class="v">${cijfers.aantal}</div></div>
+        <div class="m"><div class="l">Gemiddeld</div><div class="v">${fmtEuro(cijfers.gemiddeld)}</div></div>
+        <div class="m"><div class="l">Btw</div><div class="v">${fmtEuro(cijfers.btw)}</div></div>
       </div>
-      <table>
-        <thead><tr><th>Datum</th><th>Tijd</th><th>ID</th><th>Medewerker</th><th>Methode</th><th style="text-align:right">BTW</th><th style="text-align:right">Totaal</th></tr></thead>
-        <tbody>${rows}</tbody>
-        <tfoot><tr class="total-row"><td colspan="5">Totaal (${gefilterd.length})</td><td style="text-align:right">${fmt(totaleBtw)}</td><td style="text-align:right">${fmt(totaleOmzet)}</td></tr></tfoot>
-      </table>
+      <div class="g">${methodes}</div>
+      ${productStats.length ? `<table><thead><tr><th>Topproducten</th><th>Categorie</th><th class="r">Aantal</th><th class="r">Omzet</th></tr></thead><tbody>
+        ${[...productStats].sort((a, b) => b.omzet - a.omzet).slice(0, 15).map((s) =>
+          `<tr><td>${escapeHtml(s.naam)}</td><td>${escapeHtml(s.categorie)}</td><td class="r">${escapeHtml(fmtAantal(s.aantal, s.isKg))}</td><td class="r b">${fmtEuro(s.omzet)}</td></tr>`).join('')}
+        </tbody></table>` : ''}
+      <table><thead><tr><th>Datum</th><th>Tijd</th><th>Medewerker</th><th>Betaling</th><th class="r">Btw</th><th class="r">Totaal</th></tr></thead>
+      <tbody>${rijen}</tbody>
+      <tfoot><tr><td colspan="4">Totaal</td><td class="r">${fmtEuro(cijfers.btw)}</td><td class="r">${fmtEuro(cijfers.omzet)}</td></tr></tfoot></table>
       </body></html>`)
     w.document.close()
     setTimeout(() => w.print(), 400)
   }
 
-  const TABS: { id: RapportageTab; label: string }[] = [
-    { id: 'overzicht',       label: 'Overzicht' },
-    { id: 'dagafsluitingen', label: 'Dagafsluitingen' },
-  ]
+  const contant = cijfers.perMethode.contant ?? 0
+  const pin = cijfers.perMethode.pin ?? 0
+  const overig = Object.entries(cijfers.perMethode).filter(([k]) => k !== 'contant' && k !== 'pin').reduce((s, [, v]) => s + v, 0)
 
-  const periodLabel = snelkeuze === 'vandaag'
-    ? 'Vandaag'
-    : snelkeuze === 'week'
-    ? 'Deze week'
-    : snelkeuze === 'maand'
-    ? 'Deze maand'
-    : `${toInputDate(van)} – ${toInputDate(tot)}`
+  const status = laden
+    ? { icon: <Loader2 size={13} className="animate-spin" />, tekst: 'Bijwerken…', kleur: 'var(--label-3)' }
+    : laadFout
+    ? { icon: <WifiOff size={13} />, tekst: IS_KASSA ? 'Offline — verkopen van deze kassa' : 'Offline — mogelijk niet actueel', kleur: 'var(--orange)' }
+    : { icon: <Wifi size={13} />, tekst: IS_KASSA ? 'Bijgewerkt' : 'Live', kleur: 'var(--green)' }
 
   return (
-    <div className="rap-root flex-1 overflow-y-auto rap-bg-dots" style={{ backgroundColor: 'var(--pos-panel)' }}>
-      <RapportageStyles />
+    <div className="flex-1 overflow-y-auto scroll-thin bg-[var(--bg)]">
+      <div className="max-w-[1180px] mx-auto px-6 lg:px-10 py-8">
+        <PageHeader
+          title="Rapportages"
+          subtitle={
+            <span className="inline-flex items-center gap-2">
+              <span className="capitalize">{periodeTekst}</span>
+              <span className="inline-flex items-center gap-1 font-medium" style={{ color: status.kleur }}>· {status.icon} {status.tekst}</span>
+            </span>
+          }
+          actions={
+            <>
+              <Button variant="gray" onClick={exportCsv} disabled={gefilterd.length === 0}><Download size={16} /> Excel</Button>
+              <Button variant="gray" onClick={exportProductenCsv} disabled={productStats.length === 0}><Download size={16} /> Producten</Button>
+              <Button variant="gray" onClick={exportPdf} disabled={gefilterd.length === 0}><FileText size={16} /> PDF</Button>
+            </>
+          }
+        />
 
-      <div className="max-w-6xl mx-auto px-6 py-8 space-y-6">
+        {/* Periode: één rij, boven alle cijfers */}
+        <div className="flex flex-wrap items-center gap-3 mb-6">
+          <div className="w-full sm:w-[440px]">
+            <Segmented
+              value={snel === 'eigen' ? ('' as Snelkeuze) : snel}
+              onChange={kies}
+              options={[
+                { value: 'vandaag', label: 'Vandaag' },
+                { value: 'gisteren', label: 'Gisteren' },
+                { value: 'week', label: 'Week' },
+                { value: 'maand', label: 'Maand' },
+              ]}
+            />
+          </div>
+          <div className="flex items-center gap-2 t-subhead text-[var(--label-3)]">
+            <input
+              type="date"
+              aria-label="Vanaf"
+              value={naarInvoer(van)}
+              max={naarInvoer(tot)}
+              onChange={(e) => { if (e.target.value) { setVan(startVanDag(vanInvoer(e.target.value))); setSnel('eigen') } }}
+              className={`h-9 px-3 rounded-[10px] t-subhead text-[var(--label)] outline-none ${snel === 'eigen' ? 'bg-[var(--accent-tint)] ring-1 ring-[var(--accent)]' : 'bg-[var(--fill-2)]'}`}
+            />
+            –
+            <input
+              type="date"
+              aria-label="Tot en met"
+              value={naarInvoer(tot)}
+              min={naarInvoer(van)}
+              onChange={(e) => { if (e.target.value) { setTot(eindVanDag(vanInvoer(e.target.value))); setSnel('eigen') } }}
+              className={`h-9 px-3 rounded-[10px] t-subhead text-[var(--label)] outline-none ${snel === 'eigen' ? 'bg-[var(--accent-tint)] ring-1 ring-[var(--accent)]' : 'bg-[var(--fill-2)]'}`}
+            />
+          </div>
+        </div>
 
-        {/* ── Header ────────────────────────────────────────────────────────── */}
-        <div className="rap-animate flex items-start justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-3 mb-1">
-              <h1
-                className="text-3xl font-extrabold leading-none"
-                style={{ letterSpacing: '-0.03em', color: 'var(--pos-t1)' }}
-              >
-                Rapporten
-              </h1>
-              <span
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold"
-                style={{
-                  backgroundColor: 'rgba(37,99,235,0.12)',
-                  color: 'var(--pos-amber)',
-                  border: '1px solid rgba(37,99,235,0.2)',
-                }}
-              >
-                <span className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ backgroundColor: 'var(--pos-amber)' }} />
-                {periodLabel}
-              </span>
+        <div key={`${van.getTime()}-${tot.getTime()}`} className="anim-rise space-y-4">
+          {/* Kerncijfers */}
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="col-span-2 lg:col-span-1">
+              <Kerncijfer groot label="Omzet" waarde={fmtEuro(cijfers.omzet)} sub={`incl. ${fmtEuro(cijfers.btw)} btw`} />
             </div>
-            <p className="text-sm" style={{ color: 'var(--pos-t3)' }}>Verkoop &amp; statistieken</p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={exportPdf}
-              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl font-medium text-sm active:scale-95 transition-all"
-              style={{
-                backgroundColor: 'var(--pos-card)',
-                border: '1px solid var(--pos-border)',
-                color: 'var(--pos-t2)',
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'rgba(37,99,235,0.3)'; e.currentTarget.style.color = 'var(--pos-amber)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'var(--pos-border)'; e.currentTarget.style.color = 'var(--pos-t2)' }}
-            >
-              <FileText size={14} /> PDF
-            </button>
-            <button
-              onClick={exportCsv}
-              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl font-medium text-sm active:scale-95 transition-all"
-              style={{
-                backgroundColor: 'var(--pos-card)',
-                border: '1px solid var(--pos-border)',
-                color: 'var(--pos-t2)',
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'rgba(37,99,235,0.3)'; e.currentTarget.style.color = 'var(--pos-amber)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'var(--pos-border)'; e.currentTarget.style.color = 'var(--pos-t2)' }}
-            >
-              <Download size={14} /> CSV
-            </button>
-          </div>
-        </div>
-
-        {/* ── Tabs ──────────────────────────────────────────────────────────── */}
-        <div className="rap-animate rap-animate-1 flex gap-0" style={{ borderBottom: '1px solid var(--pos-border)' }}>
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className="relative px-5 py-3 text-sm font-semibold transition-colors"
-              style={{ color: tab === t.id ? 'var(--pos-amber)' : 'var(--pos-t3)' }}
-              onMouseEnter={(e) => { if (tab !== t.id) e.currentTarget.style.color = 'var(--pos-t2)' }}
-              onMouseLeave={(e) => { if (tab !== t.id) e.currentTarget.style.color = 'var(--pos-t3)' }}
-            >
-              {t.label}
-              {tab === t.id && (
-                <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-t" style={{ backgroundColor: 'var(--pos-amber)' }} />
-              )}
-            </button>
-          ))}
-        </div>
-
-        {/* ── Dagafsluitingen ───────────────────────────────────────────────── */}
-        {tab === 'dagafsluitingen' && (
-          <DagafsluitingenTab alleTransacties={transacties} />
-        )}
-
-        {/* ── Overzicht ─────────────────────────────────────────────────────── */}
-        {tab === 'overzicht' && (
-          <>
-            {/* Date filter */}
-            <div
-              className="rap-animate rap-animate-2 rounded-2xl px-5 py-4 flex flex-wrap items-end gap-5"
-              style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-            >
-              <div className="flex gap-4 flex-wrap">
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wider mb-2" style={{ color: 'var(--pos-t3)' }}>
-                    Van
-                  </label>
-                  <input
-                    type="date"
-                    value={toInputDate(van)}
-                    max={toInputDate(tot)}
-                    onChange={(e) => { setVan(fromInputDate(e.target.value)); setSnelkeuze('custom') }}
-                    className="rap-input rounded-xl px-3 py-2 text-sm transition-all"
-                    style={{
-                      backgroundColor: 'var(--pos-elevated)',
-                      border: '1px solid var(--pos-border)',
-                      color: 'var(--pos-t1)',
-                    }}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wider mb-2" style={{ color: 'var(--pos-t3)' }}>
-                    Tot
-                  </label>
-                  <input
-                    type="date"
-                    value={toInputDate(tot)}
-                    min={toInputDate(van)}
-                    onChange={(e) => { setTot(fromInputDate(e.target.value)); setSnelkeuze('custom') }}
-                    className="rap-input rounded-xl px-3 py-2 text-sm transition-all"
-                    style={{
-                      backgroundColor: 'var(--pos-elevated)',
-                      border: '1px solid var(--pos-border)',
-                      color: 'var(--pos-t1)',
-                    }}
-                  />
-                </div>
+            <Kerncijfer label="Verkopen" waarde={String(cijfers.aantal)} sub={cijfers.terugAantal ? `${cijfers.terugAantal} teruggeboekt (${fmtEuro(cijfers.terugBedrag)})` : undefined} />
+            <Kerncijfer
+              label="Producten verkocht"
+              waarde={getal(totaalStuks)}
+              sub={!eenDag && dagRijen.length > 0
+                ? `gem. ${getal(totaalStuks / dagRijen.length, 1)} per verkoopdag`
+                : cijfers.aantal > 0 ? `gem. ${getal(totaalStuks / cijfers.aantal, 1)} per bon` : undefined}
+            />
+            <Kerncijfer label="Gemiddelde bon" waarde={fmtEuro(cijfers.gemiddeld)} />
+            <div className="card p-5 col-span-2 lg:col-span-1 flex flex-col justify-between min-h-[118px]">
+              <p className="t-overline">Betaalwijze</p>
+              <div className="space-y-1.5">
+                <p className="flex items-center justify-between t-subhead">
+                  <span className="inline-flex items-center gap-2 text-[var(--label-2)]"><Banknote size={15} className="text-[var(--green)]" /> Contant (in kas)</span>
+                  <span className="font-semibold tabular-nums text-[var(--label)]">{fmtEuro(contant)}</span>
+                </p>
+                <p className="flex items-center justify-between t-subhead">
+                  <span className="inline-flex items-center gap-2 text-[var(--label-2)]"><CreditCard size={15} className="text-[var(--accent-text)]" /> Pin</span>
+                  <span className="font-semibold tabular-nums text-[var(--label)]">{fmtEuro(pin)}</span>
+                </p>
+                {overig !== 0 && (
+                  <p className="flex items-center justify-between t-subhead">
+                    <span className="inline-flex items-center gap-2 text-[var(--label-2)]"><Gift size={15} className="text-[var(--orange)]" /> Overig</span>
+                    <span className="font-semibold tabular-nums text-[var(--label)]">{fmtEuro(overig)}</span>
+                  </p>
+                )}
               </div>
+            </div>
+          </div>
 
-              <div className="flex gap-1.5 pb-0.5">
-                {[
-                  { label: 'Vandaag',      key: 'vandaag', fn: kiesVandaag },
-                  { label: 'Deze week',    key: 'week',    fn: kiesDezWeek },
-                  { label: 'Deze maand',   key: 'maand',   fn: kiesDezeMaand },
-                ].map(({ label, key, fn }) => (
+          <OmzetDiagram
+            titel={`${gekozenStat ? gekozenStat.naam : maat === 'omzet' ? 'Omzet' : 'Producten'} per ${eenDag ? 'uur' : 'dag'}`}
+            staven={staven}
+            maat={maat}
+            eenheidKg={!!gekozenStat?.isKg}
+            kop={
+              <div className="flex items-center gap-2">
+                {gekozenStat && (
                   <button
-                    key={key}
-                    onClick={fn}
-                    className="px-3.5 py-2 rounded-xl text-sm font-medium transition-all active:scale-95"
-                    style={
-                      snelkeuze === key
-                        ? { backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }
-                        : {
-                            backgroundColor: 'var(--pos-elevated)',
-                            color: 'var(--pos-t2)',
-                            border: '1px solid var(--pos-border)',
-                          }
-                    }
-                    onMouseEnter={(e) => {
-                      if (snelkeuze !== key) {
-                        e.currentTarget.style.backgroundColor = 'var(--pos-t4)'
-                      } else {
-                        e.currentTarget.style.backgroundColor = 'var(--pos-amber-h)'
-                      }
-                    }}
-                    onMouseLeave={(e) => {
-                      if (snelkeuze !== key) {
-                        e.currentTarget.style.backgroundColor = 'var(--pos-elevated)'
-                      } else {
-                        e.currentTarget.style.backgroundColor = 'var(--pos-amber)'
-                      }
-                    }}
+                    type="button"
+                    onClick={() => setGekozenProduct(null)}
+                    className="press h-8 pl-3 pr-2 rounded-full inline-flex items-center gap-1.5 t-footnote font-semibold bg-[var(--accent-tint)] text-[var(--accent-text)]"
                   >
-                    {label}
+                    {gekozenStat.naam} <X size={14} />
                   </button>
-                ))}
+                )}
+                <div className="w-[210px]">
+                  <Segmented value={maat} onChange={setMaat} options={[{ value: 'omzet', label: 'Omzet' }, { value: 'stuks', label: 'Aantal' }]} />
+                </div>
               </div>
-            </div>
+            }
+          />
 
-            {/* Metric cards */}
-            <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
-              <MetricCard
-                label="Totale omzet"
-                value={fmt(totaleOmzet)}
-                accentColor="var(--pos-amber)"
-                delay={0.10}
-              />
-              <MetricCard
-                label="Transacties"
-                value={String(aantalTransacties)}
-                sub={aantalTransacties > 0 ? `gem. ${fmt(gemiddeld)}` : undefined}
-                accentColor="#9CA3AF"
-                delay={0.15}
-              />
-              <MetricCard
-                label="Gemiddeld"
-                value={fmt(gemiddeld)}
-                accentColor="#10B981"
-                delay={0.20}
-              />
-              <MetricCard
-                label="BTW totaal"
-                value={fmt(totaleBtw)}
-                accentColor="#8B5CF6"
-                delay={0.25}
-              />
-            </div>
+          <TopProducten
+            stats={productStats}
+            kleurVan={kleurVan}
+            gekozen={gekozenProduct}
+            onKies={(naam) => { setGekozenProduct(naam); if (naam) setMaat('stuks') }}
+          />
 
-            {/* Charts */}
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-              <OmzetBarChart transacties={transacties} />
-              <OmzetPerCategorie transacties={gefilterd} />
-            </div>
+          {dagRijen.length > 1 && <ProductenPerDag dagen={dagRijen} />}
 
-            {/* Employee + Transaction list */}
-            <MedewerkerStats transacties={gefilterd} />
+          {drukte && <DrukteKaart raster={drukte.raster} uren={drukte.uren} />}
+
+          <div className="grid lg:grid-cols-2 gap-4">
+            <Ranglijst titel="Per categorie" rijen={perCategorie} leeg="Nog geen verkopen" />
+            <Ranglijst titel="Per medewerker" rijen={perMedewerker} leeg="Nog geen verkopen" />
+          </div>
+
+          <div className="pt-4">
+            <h2 className="t-title2 text-[var(--label)] mb-4">Verkopen</h2>
             <TransactieLijst transacties={gefilterd} />
-          </>
-        )}
-
+          </div>
+        </div>
       </div>
     </div>
   )
+}
+
+function lijstLabel(d: Date, compact: boolean) {
+  return compact ? String(d.getDate()) : d.toLocaleDateString('nl-NL', { weekday: 'short' }).replace('.', '')
 }

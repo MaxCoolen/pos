@@ -5,14 +5,46 @@
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" href="/pwa-icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon-180x180.png" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0f172a" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
     <title>Mercaro POS</title>
+
+    <!--
+      Thema vóór de eerste render toepassen (geen flits). Lettertypes zijn
+      meegebundeld (geen internet nodig). Standaard: licht.
+    -->
+    <script>
+      (function () {
+        try {
+          var stored = JSON.parse(localStorage.getItem('pos-instellingen') || '{}')
+          var thema = (stored && stored.state && stored.state.thema) || 'light'
+          var uur = new Date().getHours()
+          var isDark = thema === 'dark' || (thema === 'auto' && (uur < 7 || uur >= 20))
+          if (isDark) document.documentElement.classList.add('dark')
+        } catch (e) {}
+      })()
+    </script>
+    <style>
+      #loading-screen { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; background: #F2F2F7; }
+      html.dark #loading-screen { background: #000; }
+      #ls-mark { width: 56px; height: 56px; border-radius: 15px; background: #fff; display: grid; place-items: center;
+                 box-shadow: 0 0 0 .5px rgba(0,0,0,.08), 0 8px 24px rgba(0,0,0,.08); animation: ls-breathe 1.6s ease-in-out infinite; }
+      html.dark #ls-mark { background: #1C1C1E; box-shadow: 0 0 0 .5px rgba(255,255,255,.12); }
+      @keyframes ls-breathe { 0%,100% { transform: scale(1); opacity: .9 } 50% { transform: scale(1.04); opacity: 1 } }
+    </style>
   </head>
-  <body>
+  <body style="margin: 0;">
+    <div id="loading-screen">
+      <div id="ls-mark">
+        <svg width="30" height="23" viewBox="0 0 130 100" aria-label="Mercaro">
+          <polygon points="0,0 47,0 47,18 64,62 30,100 0,100" fill="#007AFF" />
+          <polygon points="47,0 82,0 82,18 64,62 47,18" fill="#5AC8FA" />
+          <polygon points="82,0 130,0 130,100 96,100 64,62 82,18" fill="#007AFF" />
+        </svg>
+      </div>
+    </div>
+
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

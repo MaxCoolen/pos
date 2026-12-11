@@ -1,16 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
-import { usePromoStore, type Promotie } from '../store/usePromoStore'
+import { usePromoStore, PROMO_CACHE_KEY, type Promotie } from '../store/usePromoStore'
 import { useKortingStore } from '../store/useKortingStore'
 import { useInstellingenStore } from '../store/useInstellingenStore'
 import { berekenKortingen, berekenItemKortingMap } from '../utils/kortingBerekening'
 import { PromoSlideshow } from '../components/PromoSlideshow'
+import { ruimVideoCacheOp } from '../lib/promoVideo'
+import { Merk, fmtEuro } from '../components/ui'
 import type { CartItem } from '../types'
 
 export const KLANTENDISP_KEY = 'pos-klantendisp-items'
-
-function fmt(n: number) {
-  return n.toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })
-}
 
 function leesItems(): CartItem[] {
   try {
@@ -21,430 +19,218 @@ function leesItems(): CartItem[] {
   }
 }
 
-// ─── font injection ───────────────────────────────────────────────────────────
-
-function useFont() {
-  useEffect(() => {
-    if (document.getElementById('cd-font')) return
-    const link = document.createElement('link')
-    link.id = 'cd-font'
-    link.rel = 'stylesheet'
-    link.href =
-      'https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap'
-    document.head.appendChild(link)
-  }, [])
+// Het klantenscherm is altijd licht, los van het thema van de kassa:
+// het staat naar de klant toe en moet in daglicht goed leesbaar zijn.
+const LICHT: React.CSSProperties = {
+  ['--bg' as string]: '#F2F2F7',
+  ['--surface' as string]: '#FFFFFF',
+  ['--label' as string]: '#1D1D1F',
+  ['--label-2' as string]: 'rgba(60,60,67,0.78)',
+  ['--label-3' as string]: 'rgba(60,60,67,0.52)',
+  ['--separator' as string]: 'rgba(60,60,67,0.14)',
+  ['--fill-3' as string]: 'rgba(118,118,128,0.08)',
+  ['--green' as string]: '#248A3D',
+  ['--accent' as string]: '#007AFF',
 }
 
-// ─── empty state ──────────────────────────────────────────────────────────────
+// ─── welkom (lege bestelling) ─────────────────────────────────────────────────
 
-function EmptyDisplay({
-  promoties,
-  bedrijfsnaam,
-  logo,
-}: {
-  promoties: Promotie[]
-  bedrijfsnaam: string
-  logo: string | null
-}) {
-  return (
-    <div className="h-screen w-screen bg-black overflow-hidden relative">
-      <PromoSlideshow promoties={promoties} className="w-full h-full" />
-      <div
-        className="absolute bottom-0 left-0 right-0 px-10 py-8 flex items-center gap-4"
-        style={{
-          background: 'linear-gradient(to top, rgba(0,0,0,0.75) 0%, transparent 100%)',
-        }}
-      >
-        {logo && (
-          <img src={logo} alt={bedrijfsnaam} className="max-h-9 w-auto object-contain" />
-        )}
-        <p
-          style={{
-            fontFamily: "'Figtree', system-ui, sans-serif",
-            fontSize: 24,
-            fontWeight: 700,
-            color: '#fff',
-            letterSpacing: '-0.01em',
-          }}
+function Welkom({ promoties, bedrijfsnaam, logo }: { promoties: Promotie[]; bedrijfsnaam: string; logo: string | null }) {
+  if (promoties.length > 0) {
+    return (
+      <div className="h-screen w-screen bg-black overflow-hidden relative">
+        <PromoSlideshow promoties={promoties} className="w-full h-full" />
+        <div
+          className="absolute bottom-0 inset-x-0 px-10 py-8 flex items-center gap-4"
+          style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.7), transparent)' }}
         >
-          {bedrijfsnaam}
-        </p>
+          {logo && <img src={logo} alt="" className="max-h-10 w-auto object-contain" />}
+          <p className="text-white text-[26px] font-semibold tracking-[-0.02em]">{bedrijfsnaam}</p>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div className="relative h-screen w-screen flex flex-col items-center justify-center bg-[var(--bg)]" style={LICHT}>
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0"
+        style={{ background: 'radial-gradient(60% 50% at 50% 0%, rgba(0,122,255,0.12), transparent 70%)' }}
+      />
+      <div className="relative anim-rise flex flex-col items-center text-center">
+        <Merk logo={logo} size={112} />
+        <p className="mt-8 text-[56px] leading-[62px] font-bold tracking-[-0.035em] text-[var(--label)]">Welkom</p>
+        <p className="mt-2 text-[24px] font-medium text-[var(--label-3)]">{bedrijfsnaam}</p>
       </div>
     </div>
   )
 }
 
-// ─── cart panel ───────────────────────────────────────────────────────────────
+// ─── bestelling ───────────────────────────────────────────────────────────────
 
-function CartPanel({
-  items,
-  bedrijfsnaam,
-  logo,
-  kortingMap,
-  brutoBedrag,
-  nettoBedrag,
-  kortingBedrag,
-  heeftKorting,
+function Bestelling({
+  items, bedrijfsnaam, logo, kortingMap, bruto, netto, korting,
 }: {
   items: CartItem[]
   bedrijfsnaam: string
   logo: string | null
   kortingMap: Map<string, number>
-  brutoBedrag: number
-  nettoBedrag: number
-  kortingBedrag: number
-  heeftKorting: boolean
+  bruto: number
+  netto: number
+  korting: number
 }) {
-  const ff = "'Figtree', system-ui, sans-serif"
+  const heeftKorting = korting > 0.005
+  const aantal = items.reduce((s, i) => s + (i.product.prijsType === 'kg' ? 1 : i.aantal), 0)
 
   return (
-    <div
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        height: '100%',
-        backgroundColor: '#ffffff',
-        borderRight: '1px solid #e5e5e5',
-        fontFamily: ff,
-      }}
-    >
-      {/* Header */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 14,
-          padding: '20px 28px',
-          borderBottom: '1px solid #eeeeee',
-          flexShrink: 0,
-        }}
-      >
-        {logo && (
-          <img
-            src={logo}
-            alt={bedrijfsnaam}
-            style={{ maxHeight: 36, width: 'auto', objectFit: 'contain', flexShrink: 0 }}
-          />
-        )}
-        <div style={{ minWidth: 0 }}>
-          <p
-            style={{
-              fontSize: 18,
-              fontWeight: 700,
-              color: '#111',
-              letterSpacing: '-0.01em',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              lineHeight: 1.2,
-            }}
-          >
-            {bedrijfsnaam}
-          </p>
-          <p
-            style={{
-              fontSize: 11,
-              fontWeight: 500,
-              color: '#aaa',
-              letterSpacing: '0.1em',
-              marginTop: 2,
-              textTransform: 'uppercase',
-            }}
-          >
-            Uw bestelling
-          </p>
+    <div className="flex flex-col h-full bg-[var(--surface)]" style={{ boxShadow: '0.5px 0 0 var(--separator)' }}>
+      <header className="flex items-center gap-4 px-8 pt-7 pb-5 shrink-0">
+        <Merk logo={logo} size={48} />
+        <div className="min-w-0">
+          <p className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--label)] truncate">{bedrijfsnaam}</p>
+          <p className="text-[15px] font-medium text-[var(--label-3)]">Uw bestelling · {aantal} {aantal === 1 ? 'artikel' : 'artikelen'}</p>
         </div>
-      </div>
+      </header>
 
-      {/* Items */}
-      <div
-        style={{
-          flex: 1,
-          overflowY: 'auto',
-          scrollbarWidth: 'none',
-        }}
-      >
-        {items.map((item, idx) => {
-          const isKg          = item.product.prijsType === 'kg'
-          const lineTotal     = item.product.prijs * item.aantal
-          const itemKorting   = kortingMap.get(item.product.id) ?? 0
-          const heeftItemKorting = itemKorting > 0.005
-          const nettoLine     = Math.max(0, lineTotal - itemKorting)
+      <ul className="flex-1 overflow-y-auto scrollbar-hide px-4">
+        {items.map((item) => {
+          const isKg = item.product.prijsType === 'kg'
+          const lijn = item.product.prijs * item.aantal
+          const itemKorting = kortingMap.get(item.product.id) ?? 0
+          const metKorting = itemKorting > 0.005
+          const extras = [
+            item.geselecteerdeVariatie?.naam,
+            ...(item.geselecteerdeExtras ?? []).map((e) => `+ ${e.naam}`),
+          ].filter(Boolean)
 
           return (
-            <div
-              key={item.product.id}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                padding: '18px 28px',
-                borderBottom: idx < items.length - 1 ? '1px solid #f0f0f0' : 'none',
-              }}
-            >
-              {/* Left: naam + qty */}
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <p
-                  style={{
-                    fontSize: 20,
-                    fontWeight: 700,
-                    color: '#111',
-                    lineHeight: 1.25,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    letterSpacing: '-0.01em',
-                  }}
-                >
-                  {item.product.naam}
-                </p>
-                <p
-                  style={{
-                    fontSize: 14,
-                    fontWeight: 500,
-                    color: '#999',
-                    marginTop: 3,
-                    letterSpacing: 0,
-                  }}
-                >
-                  {isKg
-                    ? `${Math.round(item.aantal * 1000)} g · ${fmt(item.product.prijs)}/kg`
-                    : `${item.aantal}× · ${fmt(item.product.prijs)}/st`}
-                </p>
-              </div>
-
-              {/* Right: price */}
-              <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                {heeftItemKorting ? (
-                  <>
-                    <p
-                      style={{
-                        fontSize: 13,
-                        fontWeight: 500,
-                        color: '#bbb',
-                        textDecoration: 'line-through',
-                        lineHeight: 1,
-                      }}
-                    >
-                      {fmt(lineTotal)}
-                    </p>
-                    <p
-                      style={{
-                        fontSize: 22,
-                        fontWeight: 700,
-                        color: '#16a34a',
-                        lineHeight: 1.2,
-                        marginTop: 2,
-                        letterSpacing: '-0.01em',
-                      }}
-                    >
-                      {fmt(nettoLine)}
-                    </p>
-                  </>
-                ) : (
-                  <p
-                    style={{
-                      fontSize: 22,
-                      fontWeight: 700,
-                      color: '#111',
-                      lineHeight: 1.25,
-                      letterSpacing: '-0.01em',
-                    }}
-                  >
-                    {fmt(lineTotal)}
-                  </p>
+            <li key={item.product.id} className="anim-rise flex items-start gap-4 px-4 py-4 border-b border-[var(--separator)] last:border-0">
+              <span className="min-w-[52px] h-[38px] px-2 rounded-[10px] grid place-items-center bg-[var(--fill-3)] text-[18px] font-semibold tabular-nums text-[var(--label)]">
+                {isKg ? `${Math.round(item.aantal * 1000)}g` : `${item.aantal}×`}
+              </span>
+              <div className="flex-1 min-w-0 pt-1">
+                <p className="text-[22px] leading-[28px] font-semibold tracking-[-0.015em] text-[var(--label)] truncate">{item.product.naam}</p>
+                {extras.length > 0 && (
+                  <p className="text-[16px] text-[var(--label-3)] mt-0.5 truncate">{extras.join(' · ')}</p>
+                )}
+                {isKg && (
+                  <p className="text-[15px] text-[var(--label-3)] mt-0.5 tabular-nums">{fmtEuro(item.product.prijs)} per kg</p>
                 )}
               </div>
-            </div>
+              <div className="text-right pt-1 shrink-0">
+                {metKorting && <p className="text-[15px] text-[var(--label-3)] line-through tabular-nums">{fmtEuro(lijn)}</p>}
+                <p className={`text-[22px] leading-[28px] font-semibold tabular-nums ${metKorting ? 'text-[var(--green)]' : 'text-[var(--label)]'}`}>
+                  {fmtEuro(Math.max(0, lijn - itemKorting))}
+                </p>
+              </div>
+            </li>
           )
         })}
-      </div>
+      </ul>
 
-      {/* Totals */}
-      <div
-        style={{
-          flexShrink: 0,
-          borderTop: '2px solid #eeeeee',
-          padding: '18px 28px 24px',
-          backgroundColor: '#fafafa',
-        }}
-      >
+      <footer className="shrink-0 px-8 pt-5 pb-8 bg-[var(--bg)]">
         {heeftKorting && (
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              marginBottom: 6,
-            }}
-          >
-            <span style={{ fontSize: 13, fontWeight: 500, color: '#aaa' }}>Subtotaal</span>
-            <span
-              style={{
-                fontSize: 15,
-                fontWeight: 500,
-                color: '#bbb',
-                textDecoration: 'line-through',
-              }}
-            >
-              {fmt(brutoBedrag)}
-            </span>
+          <div className="space-y-1 mb-3 text-[17px]">
+            <div className="flex justify-between text-[var(--label-3)]">
+              <span>Subtotaal</span><span className="tabular-nums">{fmtEuro(bruto)}</span>
+            </div>
+            <div className="flex justify-between font-semibold text-[var(--green)]">
+              <span>Korting</span><span className="tabular-nums">−{fmtEuro(korting)}</span>
+            </div>
           </div>
         )}
-
-        {heeftKorting && (
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              marginBottom: 14,
-            }}
-          >
-            <span style={{ fontSize: 13, fontWeight: 500, color: '#16a34a' }}>Korting</span>
-            <span style={{ fontSize: 15, fontWeight: 600, color: '#16a34a' }}>
-              −{fmt(kortingBedrag)}
-            </span>
-          </div>
-        )}
-
-        {/* Total row */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'baseline',
-            justifyContent: 'space-between',
-            gap: 8,
-          }}
-        >
-          <span
-            style={{
-              fontSize: 18,
-              fontWeight: 600,
-              color: '#555',
-              letterSpacing: '-0.005em',
-            }}
-          >
-            Totaal
-          </span>
-          <span
-            style={{
-              fontSize: 52,
-              fontWeight: 800,
-              color: '#111',
-              letterSpacing: '-0.03em',
-              lineHeight: 1,
-              tabularNums: true,
-              fontVariantNumeric: 'tabular-nums',
-            } as React.CSSProperties}
-          >
-            {fmt(nettoBedrag)}
+        <div className="flex items-baseline justify-between gap-4">
+          <span className="text-[22px] font-semibold text-[var(--label-2)]">Totaal</span>
+          <span key={netto} className="anim-pop text-[64px] leading-[1] font-bold tracking-[-0.04em] tabular-nums text-[var(--label)]">
+            {fmtEuro(netto)}
           </span>
         </div>
-      </div>
+      </footer>
     </div>
   )
 }
 
-// ─── main page ────────────────────────────────────────────────────────────────
+// ─── pagina ───────────────────────────────────────────────────────────────────
 
 export function CustomerDisplayPage() {
-  useFont()
-
-  const { promoties }          = usePromoStore()
-  const { kortingen }          = useKortingStore()
+  const { promoties } = usePromoStore()
+  const { kortingen } = useKortingStore()
   const { bedrijfsnaam, logo } = useInstellingenStore()
 
   const [items, setItems] = useState<CartItem[]>(leesItems)
 
-  // Fullscreen on mount
+  // Volledig scherm bij openen
   useEffect(() => {
     const el = document.documentElement
     if (el.requestFullscreen) el.requestFullscreen().catch(() => {})
   }, [])
 
-  // Cross-tab sync
+  // Promoties: dit venster draait los van de kassa en laadt ze daarom zelf
+  // (Supabase + live-updates). Offline blijft de lokale kopie staan.
+  useEffect(() => {
+    const laad = () => {
+      const storeId = localStorage.getItem('pos-device-store')
+      if (storeId && navigator.onLine) void usePromoStore.getState().initialiseer(storeId)
+    }
+    laad()
+    window.addEventListener('online', laad)
+    const id = setInterval(laad, 15 * 60 * 1000)
+    return () => { window.removeEventListener('online', laad); clearInterval(id) }
+  }, [])
+
+  // Live meelezen met de kassa (storage-event + elke seconde als vangnet)
   useEffect(() => {
     function onStorage(e: StorageEvent) {
-      if (e.key === KLANTENDISP_KEY) setItems(e.newValue ? JSON.parse(e.newValue) : [])
+      if (e.key === KLANTENDISP_KEY) {
+        try { setItems(e.newValue ? JSON.parse(e.newValue) : []) } catch { setItems([]) }
+      }
+      // Wijzigingen op de kassa (promoties, kortingen, logo/naam) direct overnemen
+      else if (e.key === PROMO_CACHE_KEY) void usePromoStore.persist.rehydrate()
+      else if (e.key === 'pos-kortingen') void useKortingStore.persist.rehydrate()
+      else if (e.key === 'pos-instellingen') void useInstellingenStore.persist.rehydrate()
     }
     window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [])
-
-  // Poll fallback
-  useEffect(() => {
     const id = setInterval(() => setItems(leesItems()), 1000)
-    return () => clearInterval(id)
+    return () => { window.removeEventListener('storage', onStorage); clearInterval(id) }
   }, [])
 
-  const { totaal: kortingBedrag } = useMemo(
-    () => berekenKortingen(items, kortingen),
-    [items, kortingen],
-  )
-  const kortingMap = useMemo(
-    () => berekenItemKortingMap(items, kortingen),
-    [items, kortingen],
-  )
+  const { totaal: korting } = useMemo(() => berekenKortingen(items, kortingen), [items, kortingen])
+  const kortingMap = useMemo(() => berekenItemKortingMap(items, kortingen), [items, kortingen])
 
-  const brutoBedrag  = items.reduce((s, i) => s + i.product.prijs * i.aantal, 0)
-  const nettoBedrag  = Math.max(0, brutoBedrag - kortingBedrag)
-  const heeftKorting = kortingBedrag > 0.005
-  const actiefPromos = promoties.filter((p) => p.actief)
-  const heeftItems   = items.length > 0
+  const bruto = items.reduce((s, i) => s + i.product.prijs * i.aantal, 0)
+  const netto = Math.max(0, bruto - korting)
+  const actiefPromos = useMemo(() => promoties.filter((p) => p.actief), [promoties])
 
-  if (!heeftItems) {
-    return (
-      <EmptyDisplay
-        promoties={actiefPromos}
-        bedrijfsnaam={bedrijfsnaam}
-        logo={logo}
-      />
-    )
+  // Lokaal bewaarde video's van verwijderde promoties opruimen (niet bij een lege
+  // lijst: die kan ook betekenen dat er nog niets geladen is)
+  useEffect(() => {
+    if (promoties.length > 0) void ruimVideoCacheOp(promoties.map((p) => p.videoUrl))
+  }, [promoties])
+
+  if (items.length === 0) {
+    return <Welkom promoties={actiefPromos} bedrijfsnaam={bedrijfsnaam} logo={logo} />
   }
 
   return (
-    <div style={{ display: 'flex', height: '100vh', width: '100vw', overflow: 'hidden' }}>
-      {/* Cart — 35% */}
-      <div style={{ width: '35%', flexShrink: 0, overflow: 'hidden' }}>
-        <CartPanel
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg)]" style={LICHT}>
+      <div className="w-[40%] min-w-[420px] shrink-0 overflow-hidden">
+        <Bestelling
           items={items}
           bedrijfsnaam={bedrijfsnaam}
           logo={logo}
           kortingMap={kortingMap}
-          brutoBedrag={brutoBedrag}
-          nettoBedrag={nettoBedrag}
-          kortingBedrag={kortingBedrag}
-          heeftKorting={heeftKorting}
+          bruto={bruto}
+          netto={netto}
+          korting={korting}
         />
       </div>
-
-      {/* Promos — 65% */}
-      <div style={{ flex: 1, overflow: 'hidden', backgroundColor: '#111' }}>
+      <div className="flex-1 overflow-hidden">
         {actiefPromos.length > 0 ? (
           <PromoSlideshow promoties={actiefPromos} className="w-full h-full" />
         ) : (
-          <div
-            style={{
-              width: '100%',
-              height: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <p
-              style={{
-                fontFamily: "'Figtree', system-ui, sans-serif",
-                fontSize: 18,
-                fontWeight: 600,
-                color: 'rgba(255,255,255,0.15)',
-                letterSpacing: '0.05em',
-              }}
-            >
-              {bedrijfsnaam}
-            </p>
+          <div className="w-full h-full flex flex-col items-center justify-center">
+            <Merk logo={logo} size={96} />
+            <p className="mt-6 text-[32px] font-semibold tracking-[-0.025em] text-[var(--label-2)]">{bedrijfsnaam}</p>
           </div>
         )}
       </div>

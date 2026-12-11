@@ -3,14 +3,10 @@ import { persist } from 'zustand/middleware'
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import type { Categorie } from '../types'
 import { supabase } from '../lib/supabase'
+import { schrijf } from '../lib/beheer'
 import { useAppStore } from './useAppStore'
-
-const DEMO_CATEGORIEEN: Categorie[] = [
-  { id: '1', naam: 'Broodjes', kleur: '#FEF3C7', volgorde: 1 },
-  { id: '2', naam: 'Snacks',   kleur: '#FFF7ED', volgorde: 2 },
-  { id: '3', naam: 'Drank',    kleur: '#EFF6FF', volgorde: 3 },
-  { id: '4', naam: 'Overig',   kleur: '#F3F4F6', volgorde: 4 },
-]
+import { useProductStore } from './useProductStore'
+import { toonMelding } from './useMeldingStore'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function dbToCategorie(row: any): Categorie {
@@ -29,99 +25,104 @@ function gesorteerd(lijst: Categorie[]): Categorie[] {
 interface CategorieStore {
   categorieen: Categorie[]
   _channel: RealtimeChannel | null
-  voegCategorieToe: (cat: Omit<Categorie, 'id' | 'volgorde'>) => Promise<void>
-  updateCategorie: (id: string, updates: Partial<Omit<Categorie, 'id'>>) => Promise<void>
-  verwijderCategorie: (id: string) => Promise<void>
-  verplaatsOmhoog: (id: string) => Promise<void>
-  verplaatsOmlaag: (id: string) => Promise<void>
+  voegCategorieToe: (cat: Omit<Categorie, 'id' | 'volgorde'>) => Promise<boolean>
+  updateCategorie: (id: string, updates: Partial<Omit<Categorie, 'id'>>) => Promise<boolean>
+  verwijderCategorie: (id: string) => Promise<boolean>
+  verplaatsOmhoog: (id: string) => Promise<boolean>
+  verplaatsOmlaag: (id: string) => Promise<boolean>
   initialiseer: (storeId: string) => Promise<void>
 }
 
 export const useCategorieStore = create<CategorieStore>()(
   persist(
-    (set, get) => ({
-      categorieen: DEMO_CATEGORIEEN,
+  (set, get) => ({
+      categorieen: [],
       _channel: null,
 
       voegCategorieToe: async (cat) => {
         const storeId = useAppStore.getState().currentStoreId
         const maxVolgorde = Math.max(0, ...get().categorieen.map((c) => c.volgorde))
-        if (supabase && storeId) {
-          const { error } = await supabase
-            .from('categories')
-            .insert({ store_id: storeId, naam: cat.naam, kleur: cat.kleur, volgorde: maxVolgorde + 1 })
-            .select()
-            .single()
-          if (error) console.error(error)
-        } else {
+        if (!supabase || !storeId) {
           set((state) => ({
-            categorieen: [
-              ...state.categorieen,
-              { ...cat, id: Date.now().toString(), volgorde: maxVolgorde + 1 },
-            ],
+            categorieen: [...state.categorieen, { ...cat, id: crypto.randomUUID(), volgorde: maxVolgorde + 1 }],
           }))
+          return true
         }
+        const data = await schrijf('Categorie toevoegen', () => supabase!
+          .from('categories')
+          .insert({ store_id: storeId, naam: cat.naam, kleur: cat.kleur, volgorde: maxVolgorde + 1 })
+          .select()
+          .single())
+        if (!data) return false
+        set((s) => {
+          if (s.categorieen.some((c) => c.id === data.id)) return s
+          return { categorieen: [...s.categorieen, dbToCategorie(data)] }
+        })
+        return true
       },
 
       updateCategorie: async (id, updates) => {
+        const oud = get().categorieen.find((c) => c.id === id)
+        const storeId = useAppStore.getState().currentStoreId
+        const hernoemd = !!oud && updates.naam !== undefined && updates.naam !== oud.naam
+        if (hernoemd && get().categorieen.some((c) => c.id !== id && c.naam === updates.naam)) {
+          toonMelding(`Er bestaat al een categorie "${updates.naam}".`, 'fout')
+          return false
+        }
+        if (supabase && storeId) {
+          const ok = await schrijf('Categorie opslaan', () => supabase!.from('categories').update(updates).eq('id', id))
+          if (!ok) return false
+          // Producten verwijzen naar de categorie op naam: bij hernoemen meenemen
+          if (hernoemd) {
+            const ok2 = await schrijf('Producten naar nieuwe categorienaam', () => supabase!
+              .from('products').update({ categorie: updates.naam }).eq('store_id', storeId).eq('categorie', oud!.naam))
+            if (!ok2) {
+              await supabase.from('categories').update({ naam: oud!.naam }).eq('id', id)
+              return false
+            }
+          }
+        }
         set((state) => ({
           categorieen: state.categorieen.map((c) => (c.id === id ? { ...c, ...updates } : c)),
         }))
-        if (supabase) {
-          await supabase.from('categories').update(updates).eq('id', id)
+        if (hernoemd) {
+          useProductStore.setState((ps) => ({
+            producten: ps.producten.map((p) => (p.categorie === oud!.naam ? { ...p, categorie: updates.naam! } : p)),
+          }))
         }
+        return true
       },
 
       verwijderCategorie: async (id) => {
-        set((state) => ({ categorieen: state.categorieen.filter((c) => c.id !== id) }))
-        if (supabase) {
-          await supabase.from('categories').delete().eq('id', id)
+        const cat = get().categorieen.find((c) => c.id === id)
+        const aantal = cat ? useProductStore.getState().producten.filter((p) => p.categorie === cat.naam).length : 0
+        if (aantal > 0) {
+          toonMelding(`${cat!.naam} bevat nog ${aantal} product${aantal === 1 ? '' : 'en'}. Verplaats of verwijder die eerst.`, 'fout')
+          return false
         }
+        if (supabase && useAppStore.getState().currentStoreId) {
+          const ok = await schrijf('Categorie verwijderen', () => supabase!.from('categories').delete().eq('id', id))
+          if (!ok) return false
+        }
+        set((state) => ({ categorieen: state.categorieen.filter((c) => c.id !== id) }))
+        return true
       },
 
       verplaatsOmhoog: async (id) => {
         const sorted = gesorteerd(get().categorieen)
         const idx = sorted.findIndex((c) => c.id === id)
-        if (idx <= 0) return
-        const prev = sorted[idx - 1]!
-        const curr = sorted[idx]!
-        set((state) => ({
-          categorieen: state.categorieen.map((c) => {
-            if (c.id === curr.id) return { ...c, volgorde: prev.volgorde }
-            if (c.id === prev.id) return { ...c, volgorde: curr.volgorde }
-            return c
-          }),
-        }))
-        if (supabase) {
-          await Promise.all([
-            supabase.from('categories').update({ volgorde: prev.volgorde }).eq('id', curr.id),
-            supabase.from('categories').update({ volgorde: curr.volgorde }).eq('id', prev.id),
-          ])
-        }
+        if (idx <= 0) return false
+        return wissel(sorted[idx]!, sorted[idx - 1]!)
       },
 
       verplaatsOmlaag: async (id) => {
         const sorted = gesorteerd(get().categorieen)
         const idx = sorted.findIndex((c) => c.id === id)
-        if (idx < 0 || idx >= sorted.length - 1) return
-        const next = sorted[idx + 1]!
-        const curr = sorted[idx]!
-        set((state) => ({
-          categorieen: state.categorieen.map((c) => {
-            if (c.id === curr.id) return { ...c, volgorde: next.volgorde }
-            if (c.id === next.id) return { ...c, volgorde: curr.volgorde }
-            return c
-          }),
-        }))
-        if (supabase) {
-          await Promise.all([
-            supabase.from('categories').update({ volgorde: next.volgorde }).eq('id', curr.id),
-            supabase.from('categories').update({ volgorde: curr.volgorde }).eq('id', next.id),
-          ])
-        }
+        if (idx < 0 || idx >= sorted.length - 1) return false
+        return wissel(sorted[idx]!, sorted[idx + 1]!)
       },
 
-      initialiseer: async (storeId: string) => {
+initialiseer: async (storeId: string) => {
         if (!supabase) return
 
         const { _channel } = get()
@@ -134,22 +135,7 @@ export const useCategorieStore = create<CategorieStore>()(
           .order('volgorde')
         if (error) { console.error('[Categorieën] Fout bij laden:', error); return }
 
-        if (data.length === 0) {
-          // Eerste keer: schrijf demo-startdata éénmalig naar Supabase
-          console.log('[Categorieën] Startdata aangemaakt in Supabase')
-          const { data: inserted } = await supabase
-            .from('categories')
-            .insert(DEMO_CATEGORIEEN.map((c) => ({
-              store_id: storeId,
-              naam: c.naam,
-              kleur: c.kleur,
-              volgorde: c.volgorde,
-            })))
-            .select()
-          if (inserted) set({ categorieen: inserted.map(dbToCategorie) })
-        } else {
-          set({ categorieen: data.map(dbToCategorie) })
-        }
+        set({ categorieen: data.map(dbToCategorie) })
 
         const channel = supabase
           .channel(`store-categories-${storeId}`)
@@ -178,16 +164,31 @@ export const useCategorieStore = create<CategorieStore>()(
 
         set({ _channel: channel })
       },
-    }),
-    {
-      name: 'pos-categorieen',
-      version: 1,
-      partialize: (s) => ({ categorieen: s.categorieen }),
-      migrate: (stored: unknown) => {
-        const state = stored as { categorieen?: Categorie[] } | null
-        const lijst = Array.isArray(state?.categorieen) ? state!.categorieen : DEMO_CATEGORIEEN
-        return { categorieen: lijst.map((c, i) => ({ ...c, volgorde: c.volgorde ?? i + 1 })) }
-      },
-    }
-  )
+  }),
+  {
+    // Lokale kopie: de kassa start ook zonder internet met de laatst bekende categorieen
+    name: 'pos-categorieen',
+    version: 4,
+    partialize: (state) => ({ categorieen: state.categorieen }),
+    migrate: (oud) => ({ categorieen: (oud as { categorieen?: unknown[] })?.categorieen ?? [] }) as never,
+  },
+  ),
 )
+
+/** Wisselt de volgorde van twee categorieën; draait de eerste terug als de tweede mislukt. */
+async function wissel(a: Categorie, b: Categorie): Promise<boolean> {
+  if (supabase && useAppStore.getState().currentStoreId) {
+    const ok1 = await schrijf('Volgorde wijzigen', () => supabase!.from('categories').update({ volgorde: b.volgorde }).eq('id', a.id))
+    if (!ok1) return false
+    const ok2 = await schrijf('Volgorde wijzigen', () => supabase!.from('categories').update({ volgorde: a.volgorde }).eq('id', b.id))
+    if (!ok2) {
+      await supabase.from('categories').update({ volgorde: a.volgorde }).eq('id', a.id)
+      return false
+    }
+  }
+  useCategorieStore.setState((s) => ({
+    categorieen: s.categorieen.map((c) =>
+      c.id === a.id ? { ...c, volgorde: b.volgorde } : c.id === b.id ? { ...c, volgorde: a.volgorde } : c),
+  }))
+  return true
+}

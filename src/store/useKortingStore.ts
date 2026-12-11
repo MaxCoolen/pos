@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware'
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import type { Korting } from '../types'
 import { supabase } from '../lib/supabase'
+import { schrijf } from '../lib/beheer'
 import { useAppStore } from './useAppStore'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -16,7 +17,7 @@ function dbToKorting(row: any): Korting {
     koopAantal: row.koop_aantal ?? undefined,
     gratisAantal: row.gratis_aantal ?? undefined,
     percentage: row.percentage !== null ? Number(row.percentage) : undefined,
-    productIds: (row.product_ids as string[]) ?? [],
+    productIds: typeof row.product_ids === 'string' ? JSON.parse(row.product_ids) : (row.product_ids ?? []),
     vanDatum: row.van_datum ?? null,
     totDatum: row.tot_datum ?? null,
     actief: row.actief as boolean,
@@ -44,10 +45,10 @@ function kortingToDb(k: Omit<Korting, 'id'>, storeId: string): Record<string, an
 interface KortingStore {
   kortingen: Korting[]
   _channel: RealtimeChannel | null
-  voegKortingToe: (korting: Omit<Korting, 'id'>) => Promise<void>
-  updateKorting: (id: string, updates: Partial<Omit<Korting, 'id'>>) => Promise<void>
-  verwijderKorting: (id: string) => Promise<void>
-  toggleActief: (id: string) => Promise<void>
+  voegKortingToe: (korting: Omit<Korting, 'id'>) => Promise<boolean>
+  updateKorting: (id: string, updates: Partial<Omit<Korting, 'id'>>) => Promise<boolean>
+  verwijderKorting: (id: string) => Promise<boolean>
+  toggleActief: (id: string) => Promise<boolean>
   initialiseer: (storeId: string) => Promise<void>
 }
 
@@ -59,30 +60,25 @@ export const useKortingStore = create<KortingStore>()(
 
       voegKortingToe: async (korting) => {
         const storeId = useAppStore.getState().currentStoreId
-        if (supabase && storeId) {
-          const { data, error } = await supabase
-            .from('discounts')
-            .insert(kortingToDb(korting, storeId))
-            .select()
-            .single()
-          if (!error && data) {
-            set((state) => {
-              if (state.kortingen.some((k) => k.id === data.id)) return state
-              return { kortingen: [...state.kortingen, dbToKorting(data)] }
-            })
-          }
-        } else {
-          set((state) => ({
-            kortingen: [...state.kortingen, { ...korting, id: Date.now().toString() }],
-          }))
+        if (!supabase || !storeId) {
+          set((state) => ({ kortingen: [...state.kortingen, { ...korting, id: crypto.randomUUID() }] }))
+          return true
         }
+        const data = await schrijf('Korting toevoegen', () => supabase!
+          .from('discounts')
+          .insert(kortingToDb(korting, storeId))
+          .select()
+          .single())
+        if (!data) return false
+        set((state) => {
+          if (state.kortingen.some((k) => k.id === data.id)) return state
+          return { kortingen: [...state.kortingen, dbToKorting(data)] }
+        })
+        return true
       },
 
       updateKorting: async (id, updates) => {
-        set((state) => ({
-          kortingen: state.kortingen.map((k) => (k.id === id ? { ...k, ...updates } : k)),
-        }))
-        if (supabase) {
+        if (supabase && useAppStore.getState().currentStoreId) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const dbUpdates: Record<string, any> = {}
           if (updates.naam !== undefined) dbUpdates.naam = updates.naam
@@ -96,30 +92,31 @@ export const useKortingStore = create<KortingStore>()(
           if (updates.vanDatum !== undefined) dbUpdates.van_datum = updates.vanDatum
           if (updates.totDatum !== undefined) dbUpdates.tot_datum = updates.totDatum
           if (updates.actief !== undefined) dbUpdates.actief = updates.actief
-          await supabase.from('discounts').update(dbUpdates).eq('id', id)
+          const ok = await schrijf('Korting opslaan', () => supabase!.from('discounts').update(dbUpdates).eq('id', id))
+          if (!ok) return false
         }
+        set((state) => ({
+          kortingen: state.kortingen.map((k) => (k.id === id ? { ...k, ...updates } : k)),
+        }))
+        return true
       },
 
       verwijderKorting: async (id) => {
-        set((state) => ({ kortingen: state.kortingen.filter((k) => k.id !== id) }))
-        if (supabase) {
-          await supabase.from('discounts').delete().eq('id', id)
+        if (supabase && useAppStore.getState().currentStoreId) {
+          const ok = await schrijf('Korting verwijderen', () => supabase!.from('discounts').delete().eq('id', id))
+          if (!ok) return false
         }
+        set((state) => ({ kortingen: state.kortingen.filter((k) => k.id !== id) }))
+        return true
       },
 
       toggleActief: async (id) => {
         const korting = get().kortingen.find((k) => k.id === id)
-        if (!korting) return
-        const nieuweWaarde = !korting.actief
-        set((state) => ({
-          kortingen: state.kortingen.map((k) => (k.id === id ? { ...k, actief: nieuweWaarde } : k)),
-        }))
-        if (supabase) {
-          await supabase.from('discounts').update({ actief: nieuweWaarde }).eq('id', id)
-        }
+        if (!korting) return false
+        return get().updateKorting(id, { actief: !korting.actief })
       },
 
-      initialiseer: async (storeId: string) => {
+initialiseer: async (storeId: string) => {
         if (!supabase) return
 
         const { _channel } = get()
@@ -161,12 +158,7 @@ export const useKortingStore = create<KortingStore>()(
     }),
     {
       name: 'pos-kortingen',
-      version: 1,
       partialize: (s) => ({ kortingen: s.kortingen }),
-      migrate: (stored: unknown) => {
-        const state = stored as { kortingen?: Korting[] } | null
-        return { kortingen: Array.isArray(state?.kortingen) ? state!.kortingen : [] }
-      },
     }
   )
 )

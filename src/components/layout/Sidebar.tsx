@@ -1,258 +1,185 @@
 import { useEffect, useState } from 'react'
-import { LayoutGrid, Package, BarChart2, Settings, ChevronLeft, ChevronRight, Tag, LogOut, Check, Download } from 'lucide-react'
+import {
+  LayoutGrid, Package, BarChart3, Settings, PanelLeftClose, PanelLeftOpen,
+  Power, Download, Bookmark, Minus, LogOut, CloudOff,
+} from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore'
 import { useInstellingenStore } from '../../store/useInstellingenStore'
 import { usePersoneelStore } from '../../store/usePersoneelStore'
 import { useCartStore } from '../../store/useCartStore'
 import { useTransactieStore } from '../../store/useTransactieStore'
+import { useBewaardWinkelwagenStore } from '../../store/useBewaardWinkelwagenStore'
+import { useAuthStore } from '../../store/useAuthStore'
+import { minimaliseerApp } from '../../utils/schermBeheer'
+import { IS_KASSA, BEHEER_PAGINAS } from '../../lib/modus'
+import { Avatar, Merk } from '../ui'
 import type { Page } from '../../types'
 
 const menuItems: { id: Page; label: string; icon: React.ElementType }[] = [
-  { id: 'pos',           label: 'POS',          icon: LayoutGrid },
-  { id: 'productbeheer', label: 'Productbeheer', icon: Package },
-  { id: 'rapportages',   label: 'Rapportages',   icon: BarChart2 },
-  { id: 'etiketten',     label: 'Etiketten',     icon: Tag },
-  { id: 'instellingen',  label: 'Instellingen',  icon: Settings },
+  { id: 'pos',           label: 'Kassa',                icon: LayoutGrid },
+  { id: 'bewaard',       label: 'Geparkeerd',           icon: Bookmark },
+  { id: 'productbeheer', label: 'Producten',            icon: Package },
+  { id: 'rapportages',   label: 'Rapportages',          icon: BarChart3 },
+  { id: 'instellingen',  label: 'Instellingen',         icon: Settings },
 ]
 
 export function Sidebar() {
-  const { huidigePagina, sidebarIngeklapt, navigeerNaar, toggleSidebar } = useAppStore()
+  const { huidigePagina: opgeslagenPagina, sidebarIngeklapt: ingeklapt, navigeerNaar, toggleSidebar } = useAppStore()
   const { bedrijfsnaam, logo } = useInstellingenStore()
   const { medewerkers, activeMedewerkerId, setActiveMedewerker } = usePersoneelStore()
-  const { laadMedewerkerCart, ontkoppelMedewerker } = useCartStore()
+  const actieveItems = useCartStore((s) => s.items)
+  const geparkeerd = useCartStore((s) => s.geparkeerd)
   const pendingSyncCount = useTransactieStore((s) => s.pendingSyncCount)
+  const aantalBewaard = useBewaardWinkelwagenStore((s) => s.bewaarden.length)
+  const uitloggen = useAuthStore((s) => s.uitloggen)
 
-  const collapsed = sidebarIngeklapt
-  const activeMedewerker = medewerkers.find((m) => m.id === activeMedewerkerId) ?? null
+  const items = IS_KASSA ? menuItems : menuItems.filter((m) => BEHEER_PAGINAS.includes(m.id))
+  const huidigePagina = IS_KASSA || BEHEER_PAGINAS.includes(opgeslagenPagina) ? opgeslagenPagina : 'rapportages'
+  const wagenAantal = (id: string) => (id === activeMedewerkerId ? actieveItems : geparkeerd[id] ?? []).length
 
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
-  const [wisselBevestig, setWisselBevestig] = useState(false)
-
-  // Auto-reset bevestigingsstatus na 3 seconden
   useEffect(() => {
-    if (!wisselBevestig) return
-    const t = setTimeout(() => setWisselBevestig(false), 3000)
-    return () => clearTimeout(t)
-  }, [wisselBevestig])
-
-  function sluitApplicatie() {
-    window.close()
-  }
-
-  useEffect(() => {
-    const handler = (e: Event) => {
-      e.preventDefault()
-      setInstallPrompt(e as BeforeInstallPromptEvent)
-    }
-    window.addEventListener('beforeinstallprompt', handler)
-    return () => window.removeEventListener('beforeinstallprompt', handler)
+    const h = (e: Event) => { e.preventDefault(); setInstallPrompt(e as BeforeInstallPromptEvent) }
+    window.addEventListener('beforeinstallprompt', h)
+    return () => window.removeEventListener('beforeinstallprompt', h)
   }, [])
+
+  const [bevestigAf, setBevestigAf] = useState(false)
+  useEffect(() => {
+    if (!bevestigAf) return
+    const t = setTimeout(() => setBevestigAf(false), 3000)
+    return () => clearTimeout(t)
+  }, [bevestigAf])
+
+  const k = ingeklapt
+  const itemCls = (actief: boolean) =>
+    `press press-sm relative flex items-center gap-3 h-11 rounded-[12px] w-full ${k ? 'justify-center px-0' : 'px-3'} ${
+      actief ? 'bg-[var(--accent)] text-white' : 'text-[var(--label)] hover:bg-[var(--fill-3)]'
+    }`
 
   return (
     <aside
-      className={`${
-        collapsed ? 'w-[72px]' : 'w-56'
-      } transition-all duration-300 flex flex-col py-4 shrink-0 overflow-hidden`}
-      style={{ backgroundColor: 'var(--pos-sidebar)', borderRight: '1px solid var(--pos-border)' }}
+      className="material flex flex-col shrink-0 py-4 overflow-hidden z-10"
+      style={{
+        width: k ? 76 : 236,
+        transition: 'width var(--spring-snappy-duur) var(--spring-snappy)',
+        boxShadow: '0.5px 0 0 var(--separator)',
+      }}
     >
-      {/* ── Header: single logo + toggle ── */}
-      <div className={`flex items-center mb-4 px-3 ${collapsed ? 'flex-col gap-2' : 'justify-between'}`}>
-
-        {/* Collapsed: icon only */}
-        {collapsed ? (
-          <>
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 overflow-hidden" style={{ backgroundColor: 'var(--pos-amber)', boxShadow: '0 4px 12px var(--pos-shadow-amber)' }}>
-              {logo
-                ? <img src={logo} alt={bedrijfsnaam} className="w-full h-full object-contain p-1" />
-                : <LayoutGrid size={17} style={{ color: '#0A0C12' }} />
-              }
-            </div>
-            <button
-              onClick={toggleSidebar}
-              className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors"
-              style={{ color: 'var(--pos-t3)' }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-hover)'; e.currentTarget.style.color = 'var(--pos-t1)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = ''; e.currentTarget.style.color = 'var(--pos-t3)' }}
-              title="Menu uitklappen"
-            >
-              <ChevronRight size={16} />
-            </button>
-          </>
-        ) : (
-          /* Expanded: logo image (if set) OR icon + company name */
-          <>
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              {logo ? (
-                /* Logo uploaded: small logo + company name side by side */
-                <>
-                  <img
-                    src={logo}
-                    alt={bedrijfsnaam}
-                    className="max-h-7 max-w-[32px] w-auto object-contain shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <p className="font-black text-[14px] leading-none tracking-tight truncate" style={{ color: 'var(--pos-t1)' }}>
-                      {bedrijfsnaam}
-                    </p>
-                    <p className="text-[10px] mt-0.5" style={{ color: 'var(--pos-t3)' }}>Kassasysteem</p>
-                  </div>
-                </>
-              ) : (
-                /* No logo: blue icon + company name text */
-                <>
-                  <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ backgroundColor: 'var(--pos-amber)', boxShadow: '0 4px 12px var(--pos-shadow-amber)' }}>
-                    <LayoutGrid size={16} style={{ color: '#0A0C12' }} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="font-black text-[15px] leading-none tracking-tight truncate" style={{ color: 'var(--pos-t1)' }}>
-                      {bedrijfsnaam}
-                    </p>
-                    <p className="text-[10px] mt-0.5" style={{ color: 'var(--pos-t3)' }}>Kassasysteem</p>
-                  </div>
-                </>
-              )}
-            </div>
-            <button
-              onClick={toggleSidebar}
-              className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors shrink-0"
-              style={{ color: 'var(--pos-t3)' }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-hover)'; e.currentTarget.style.color = 'var(--pos-t1)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = ''; e.currentTarget.style.color = 'var(--pos-t3)' }}
-              title="Menu inklappen"
-            >
-              <ChevronLeft size={16} />
-            </button>
-          </>
+      {/* ── Merk ── */}
+      <div className={`flex items-center gap-2.5 px-4 mb-5 ${k ? 'flex-col' : ''}`}>
+        <Merk logo={logo} size={40} />
+        {!k && (
+          <div className="min-w-0 flex-1">
+            <p className="t-headline text-[var(--label)] truncate">{bedrijfsnaam}</p>
+            <p className="t-caption text-[var(--label-3)]">{IS_KASSA ? 'Kassa' : 'Beheer op afstand'}</p>
+          </div>
         )}
+        <button
+          onClick={toggleSidebar}
+          aria-label={k ? 'Menu uitklappen' : 'Menu inklappen'}
+          title={k ? 'Menu uitklappen' : 'Menu inklappen'}
+          className="press w-9 h-9 rounded-[10px] grid place-items-center text-[var(--label-3)] hover:bg-[var(--fill-3)] shrink-0"
+        >
+          {k ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}
+        </button>
       </div>
 
-      {/* ── Nav items ── */}
-      <nav className="flex flex-col gap-1 px-2">
-        {menuItems.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            onClick={() => navigeerNaar(id)}
-            title={collapsed ? label : undefined}
-            className={`flex items-center gap-3 px-3 py-3 rounded-xl transition-all duration-150 active:scale-95 min-h-[48px] ${
-              collapsed ? 'justify-center' : ''
-            }`}
-            style={huidigePagina === id
-              ? { backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)', boxShadow: '0 4px 14px var(--pos-shadow-amber)' }
-              : { color: 'var(--pos-t3)' }
-            }
-            onMouseEnter={(e) => { if (huidigePagina !== id) { e.currentTarget.style.backgroundColor = 'var(--pos-hover)'; e.currentTarget.style.color = 'var(--pos-t1)' } }}
-            onMouseLeave={(e) => { if (huidigePagina !== id) { e.currentTarget.style.backgroundColor = ''; e.currentTarget.style.color = 'var(--pos-t3)' } }}
-          >
-            <Icon size={20} className="shrink-0" />
-            {!collapsed && (
-              <span className="font-semibold text-sm truncate">{label}</span>
-            )}
-            {!collapsed && id === 'rapportages' && pendingSyncCount > 0 && (
-              <span className="ml-auto bg-blue-500 text-white text-xs font-bold rounded-full px-1.5 py-0.5 min-w-[18px] text-center">
-                {pendingSyncCount}
-              </span>
-            )}
-          </button>
-        ))}
+      {/* ── Navigatie ── */}
+      <nav className="flex flex-col gap-1 px-3" aria-label="Hoofdmenu">
+        {items.map(({ id, label, icon: Icon }) => {
+          const actief = huidigePagina === id
+          const badge = id === 'bewaard' ? aantalBewaard : 0
+          return (
+            <button key={id} onClick={() => navigeerNaar(id)} title={k ? label : undefined} aria-current={actief ? 'page' : undefined} className={itemCls(actief)}>
+              <Icon size={20} strokeWidth={actief ? 2.4 : 2} className="shrink-0" />
+              {!k && <span className="t-callout font-semibold truncate">{label}</span>}
+              {badge > 0 && (
+                <span className={`${k ? 'absolute top-1 right-1.5' : 'ml-auto'} min-w-[22px] h-[22px] px-1.5 rounded-full grid place-items-center text-[12px] font-bold tabular-nums ${
+                  actief ? 'bg-white/25 text-white' : 'bg-[var(--orange-tint)] text-[var(--orange)]'
+                }`}>{badge}</span>
+              )}
+            </button>
+          )
+        })}
       </nav>
 
-      {/* ── Install PWA button ── */}
+      {/* Onverstuurde verkopen: alleen zichtbaar als er iets wacht */}
+      {IS_KASSA && pendingSyncCount > 0 && (
+        <div className={`mx-3 mt-3 flex items-center gap-2 rounded-[12px] bg-[var(--orange-tint)] text-[var(--orange)] ${k ? 'justify-center h-11' : 'px-3 py-2.5'}`}
+             title={`${pendingSyncCount} verkoop/verkopen wachten op internet`}>
+          <CloudOff size={18} className="shrink-0" />
+          {!k && <span className="t-footnote font-semibold leading-tight">{pendingSyncCount} {pendingSyncCount === 1 ? 'verkoop wacht' : 'verkopen wachten'} op internet</span>}
+        </div>
+      )}
+
       {installPrompt && (
-        <div className="px-2 pb-1">
-          <button
-            onClick={() => { void installPrompt.prompt(); setInstallPrompt(null) }}
-            title="App installeren"
-            className={`flex items-center gap-3 px-3 py-2.5 rounded-xl w-full transition-all duration-150 active:scale-95 ${collapsed ? 'justify-center' : ''}`}
-            style={{ color: 'var(--pos-t3)' }}
-            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-hover)'; e.currentTarget.style.color = 'var(--pos-t1)' }}
-            onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = ''; e.currentTarget.style.color = 'var(--pos-t3)' }}
-          >
-            <Download size={18} className="shrink-0" />
-            {!collapsed && (
-              <span className="font-medium text-sm truncate">App installeren</span>
-            )}
+        <div className="px-3 mt-2">
+          <button onClick={() => { void installPrompt.prompt(); setInstallPrompt(null) }} className={itemCls(false)} title="App installeren">
+            <Download size={20} className="shrink-0" />
+            {!k && <span className="t-callout font-semibold">App installeren</span>}
           </button>
         </div>
       )}
 
-      {/* ── Employee section ── */}
-      <div className="mt-auto px-2 pt-3" style={{ borderTop: '1px solid var(--pos-border)' }}>
-        {!collapsed && (
-          <p className="text-[10px] font-bold uppercase tracking-widest mb-2 px-1" style={{ color: 'var(--pos-tlabel)' }}>
-            Medewerker
-          </p>
-        )}
+      <div className="flex-1" />
 
-        <div className={`flex flex-col gap-1 ${collapsed ? 'items-center' : ''}`}>
-          {medewerkers.map((m) => {
-            const isActive = m.id === activeMedewerkerId
-            return (
-              <button
-                key={m.id}
-                onClick={() => {
-                  const newId = isActive ? null : m.id
-                  setActiveMedewerker(newId)
-                  if (newId) {
-                    void laadMedewerkerCart(newId)
-                  } else {
-                    void ontkoppelMedewerker()
-                  }
-                }}
-                title={collapsed ? m.naam : undefined}
-                className={`flex items-center gap-2.5 rounded-xl transition-all duration-150 active:scale-95 min-h-[40px] ${
-                  collapsed ? 'justify-center w-10 h-10 p-0' : 'px-2 py-2 w-full'
-                }`}
-                style={isActive ? { outline: `2px solid ${m.kleur}`, outlineOffset: '2px', borderRadius: '12px' } : {}}
-                onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.backgroundColor = 'var(--pos-hover)' }}
-                onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.backgroundColor = '' }}
-              >
-                <span
-                  className={`shrink-0 flex items-center justify-center rounded-lg font-bold text-white text-xs leading-none ${
-                    collapsed ? 'w-9 h-9' : 'w-7 h-7'
-                  }`}
-                  style={{ backgroundColor: m.kleur }}
+      {/* ── Medewerkers (kassa) ── */}
+      {IS_KASSA && medewerkers.length > 0 && (
+        <div className="px-3 pt-3 mb-2" style={{ boxShadow: '0 -0.5px 0 var(--separator)' }}>
+          {!k && <p className="t-overline px-1 mb-2">Medewerker</p>}
+          <div className={`flex flex-col gap-0.5 ${k ? 'items-center' : ''}`}>
+            {medewerkers.map((m) => {
+              const actief = m.id === activeMedewerkerId
+              const aantal = wagenAantal(m.id)
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => setActiveMedewerker(actief ? null : m.id)}
+                  title={k ? m.naam : undefined}
+                  aria-pressed={actief}
+                  className={`press press-sm flex items-center gap-2.5 rounded-[12px] ${k ? 'w-12 h-12 justify-center' : 'h-12 px-2 w-full'} ${actief ? 'bg-[var(--fill-2)]' : 'hover:bg-[var(--fill-3)]'}`}
                 >
-                  {m.initialen}
-                </span>
-                {!collapsed && (
-                  <span className="text-xs font-medium truncate" style={{ color: isActive ? 'var(--pos-t1)' : 'var(--pos-t2)' }}>
-                    {m.naam.split(' ')[0]}
+                  <span className="relative">
+                    <span className="block rounded-full transition-shadow" style={{ boxShadow: actief ? `0 0 0 2px var(--surface), 0 0 0 4px ${m.kleur}` : 'none' }}>
+                      <Avatar naam={m.naam} initialen={m.initialen} kleur={m.kleur} size={32} />
+                    </span>
+                    {aantal > 0 && (
+                      <span key={aantal} className="anim-pop absolute -top-1.5 -right-2 min-w-[19px] h-[19px] px-1 rounded-full grid place-items-center bg-[var(--orange)] dark:bg-[#FF9F0A] text-white dark:text-black text-[11px] font-bold tabular-nums"
+                        style={{ boxShadow: '0 0 0 2px var(--surface)' }} title={`${aantal} in bestelling`}>
+                        {aantal}
+                      </span>
+                    )}
                   </span>
-                )}
-                {!collapsed && isActive && (
-                  <span className="ml-auto w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                )}
-              </button>
-            )
-          })}
+                  {!k && (
+                    <span className={`t-subhead truncate ${actief ? 'font-semibold text-[var(--label)]' : 'text-[var(--label-2)]'}`}>
+                      {m.naam.split(' ')[0]}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
         </div>
+      )}
 
-        {!collapsed && activeMedewerker && (
-          <p className="text-[10px] mt-2 px-1 truncate" style={{ color: 'var(--pos-t3)' }}>
-            Actief: {activeMedewerker.naam}
-          </p>
+      {/* ── Venster / afmelden ── */}
+      <div className="px-3 pt-2 flex flex-col gap-0.5" style={{ boxShadow: '0 -0.5px 0 var(--separator)' }}>
+        {IS_KASSA && (
+          <button onClick={() => void minimaliseerApp()} className={`${itemCls(false)} !h-10 text-[var(--label-2)]`} title="Minimaliseren">
+            <Minus size={18} className="shrink-0" />
+            {!k && <span className="t-subhead">Minimaliseren</span>}
+          </button>
         )}
-
-        {/* Wissel medewerker knop met inline bevestiging */}
         <button
-          onClick={() => wisselBevestig ? sluitApplicatie() : setWisselBevestig(true)}
-          title={collapsed ? (wisselBevestig ? 'Zeker weten?' : 'POS Afsluiten') : undefined}
-          className={`flex items-center gap-3 px-3 py-2.5 rounded-xl w-full mt-2 transition-all duration-150 active:scale-95 ${collapsed ? 'justify-center' : ''} ${
-            wisselBevestig ? 'bg-red-950/60 text-red-400 hover:bg-red-900/60' : ''
+          onClick={() => (bevestigAf ? (IS_KASSA ? window.close() : void uitloggen()) : setBevestigAf(true))}
+          className={`press press-sm flex items-center gap-3 h-10 rounded-[12px] w-full ${k ? 'justify-center' : 'px-3'} ${
+            bevestigAf ? 'bg-[var(--red-bright)] text-white' : 'text-[var(--label-2)] hover:bg-[var(--fill-3)]'
           }`}
-          style={wisselBevestig ? {} : { color: 'var(--pos-t3)' }}
-          onMouseEnter={(e) => { if (!wisselBevestig) { e.currentTarget.style.backgroundColor = 'var(--pos-hover)'; e.currentTarget.style.color = 'var(--pos-t1)' } }}
-          onMouseLeave={(e) => { if (!wisselBevestig) { e.currentTarget.style.backgroundColor = ''; e.currentTarget.style.color = 'var(--pos-t3)' } }}
+          title={IS_KASSA ? 'Kassa afsluiten' : 'Uitloggen'}
         >
-          <LogOut size={16} className="shrink-0" />
-          {!collapsed && (
-            <span className="font-medium text-xs truncate">
-              {wisselBevestig ? 'Zeker weten?' : 'POS Afsluiten'}
-            </span>
-          )}
-          {!collapsed && wisselBevestig && (
-            <Check size={14} className="ml-auto shrink-0 text-red-400" />
-          )}
+          {IS_KASSA ? <Power size={18} className="shrink-0" /> : <LogOut size={18} className="shrink-0" />}
+          {!k && <span className="t-subhead font-medium">{bevestigAf ? 'Tik nogmaals' : IS_KASSA ? 'Afsluiten' : 'Uitloggen'}</span>}
         </button>
       </div>
     </aside>

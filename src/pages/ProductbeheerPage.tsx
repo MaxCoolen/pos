@@ -1,48 +1,122 @@
-import { useState, useMemo } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import {
-  Plus, Pencil, Trash2, X, Check,
-  ChevronUp, ChevronDown, Percent, Gift, Layers,
+  Plus, Trash2, ChevronUp, ChevronDown, ChevronRight, Percent, Gift, Layers,
+  Search, X, Package, Tag, Check, Scale, ChefHat,
 } from 'lucide-react'
 import { useProductStore } from '../store/useProductStore'
 import { useCategorieStore } from '../store/useCategorieStore'
 import { useKortingStore } from '../store/useKortingStore'
+import { useInstellingenStore } from '../store/useInstellingenStore'
+import {
+  Badge, Button, EmptyState, IconButton, PageHeader, Section, Segmented,
+  Sheet, SheetHeader, TextField, Toggle, fmtEuro,
+} from '../components/ui'
 import type { Product, Categorie, Korting, KortingType, BtwPercentage, ProductVariatie, ProductExtra } from '../types'
 
-// ─── shared helpers ───────────────────────────────────────────────────────────
-
-const inputCls =
-  'w-full rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--pos-amber)] bg-[var(--pos-elevated)] border border-[var(--pos-border)] text-[var(--pos-t1)] placeholder-[var(--pos-t4)]'
-// Same as inputCls but without w-full, for use inside grid/flex rows
-const rowInputCls =
-  'min-w-0 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--pos-amber)] bg-[var(--pos-elevated)] border border-[var(--pos-border)] text-[var(--pos-t1)] placeholder-[var(--pos-t4)]'
-const labelCls = 'block text-xs font-medium text-[var(--pos-tlabel)] mb-1 uppercase tracking-wide'
-
-function Toggle({ aan, onChange }: { aan: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <button
-      type="button"
-      onClick={() => onChange(!aan)}
-      className="relative w-11 h-6 rounded-full transition-colors shrink-0"
-      style={{ backgroundColor: aan ? '#22c55e' : 'var(--pos-t4)' }}
-    >
-      <span
-        className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${
-          aan ? 'translate-x-5' : ''
-        }`}
-      />
-    </button>
-  )
-}
+// ─── helpers ──────────────────────────────────────────────────────────────────
 
 type TabId = 'producten' | 'categorieen' | 'kortingen'
 
-const TABS: { id: TabId; label: string }[] = [
-  { id: 'producten',  label: 'Producten' },
-  { id: 'categorieen', label: 'Categorieën' },
-  { id: 'kortingen',  label: 'Kortingen' },
+/** "4,50" en "4.50" → 4.5; leeg of onzin → NaN */
+function leesBedrag(s: string) {
+  const n = parseFloat(s.replace(/\s/g, '').replace(',', '.'))
+  return Number.isFinite(n) ? n : NaN
+}
+const toonBedrag = (n: number) => (n ? String(n).replace('.', ',') : '')
+
+const CATEGORIE_KLEUREN = [
+  '#FF3B30', '#FF9500', '#FFCC00', '#34C759', '#00C7BE', '#30B0C7',
+  '#007AFF', '#5856D6', '#AF52DE', '#FF2D55', '#A2845E', '#8E8E93',
 ]
 
-// ─── PRODUCTEN TAB ────────────────────────────────────────────────────────────
+function Label({ children, extra }: { children: ReactNode; extra?: ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between mb-2">
+      <p className="t-overline">{children}</p>
+      {extra}
+    </div>
+  )
+}
+
+function BedragVeld({ waarde, onChange, placeholder = '0,00', autoFocus }: { waarde: string; onChange: (v: string) => void; placeholder?: string; autoFocus?: boolean }) {
+  return (
+    <div className="relative">
+      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 t-callout text-[var(--label-3)] pointer-events-none">€</span>
+      <TextField
+        inputMode="decimal"
+        autoFocus={autoFocus}
+        className="w-full pl-8 tabular-nums"
+        placeholder={placeholder}
+        value={waarde}
+        onChange={(e) => onChange(e.target.value.replace(/[^0-9.,]/g, ''))}
+      />
+    </div>
+  )
+}
+
+/** Verwijderen met bevestiging, onderaan een sheet */
+function VerwijderRegel({ label, onBevestig }: { label: string; onBevestig: () => Promise<unknown> | void }) {
+  const [zeker, setZeker] = useState(false)
+  return zeker ? (
+    <div className="anim-rise grid grid-cols-2 gap-2">
+      <Button size="lg" onClick={() => setZeker(false)}>Annuleren</Button>
+      <Button size="lg" variant="destructive" onClick={() => void onBevestig()}>Definitief verwijderen</Button>
+    </div>
+  ) : (
+    <Button size="lg" full variant="destructive-tinted" onClick={() => setZeker(true)}>
+      <Trash2 size={17} /> {label}
+    </Button>
+  )
+}
+
+/** Lijst van naam + bedrag regels (variaties / extra's) */
+function RegelEditor<T extends { id: string; naam: string }>({
+  titel, uitleg, leeg, regels, bedragVan, onWijzig, onNieuw,
+}: {
+  titel: string
+  uitleg: string
+  leeg: string
+  regels: T[]
+  bedragVan: (r: T) => number
+  onWijzig: (regels: T[], id?: string, veld?: 'naam' | 'bedrag', waarde?: string) => void
+  onNieuw: () => void
+}) {
+  // Bedragen als tekst bijhouden zodat "4," tijdens typen niet verdwijnt
+  const [tekst, setTekst] = useState<Record<string, string>>({})
+  return (
+    <div>
+      <Label extra={<button type="button" onClick={onNieuw} className="t-subhead font-semibold text-[var(--accent-text)] inline-flex items-center gap-1"><Plus size={15} /> Toevoegen</button>}>
+        {titel}
+      </Label>
+      {regels.length === 0 ? (
+        <p className="t-footnote text-[var(--label-3)] rounded-[12px] bg-[var(--fill-3)] px-3.5 py-3">{leeg}</p>
+      ) : (
+        <div className="space-y-2">
+          {regels.map((r) => (
+            <div key={r.id} className="anim-rise grid grid-cols-[1fr_112px_36px] gap-2 items-center">
+              <TextField
+                className="min-w-0"
+                placeholder="Naam"
+                value={r.naam}
+                onChange={(e) => onWijzig(regels, r.id, 'naam', e.target.value)}
+              />
+              <BedragVeld
+                waarde={tekst[r.id] ?? toonBedrag(bedragVan(r))}
+                onChange={(v) => { setTekst((t) => ({ ...t, [r.id]: v })); onWijzig(regels, r.id, 'bedrag', v) }}
+              />
+              <IconButton label="Verwijderen" onClick={() => onWijzig(regels.filter((x) => x.id !== r.id))} className="!bg-transparent hover:!bg-[var(--red-tint)] hover:!text-[var(--red)]">
+                <X size={17} />
+              </IconButton>
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="t-footnote text-[var(--label-3)] mt-2">{uitleg}</p>
+    </div>
+  )
+}
+
+// ─── PRODUCTEN ────────────────────────────────────────────────────────────────
 
 type ProductForm = {
   naam: string
@@ -52,543 +126,415 @@ type ProductForm = {
   btw: BtwPercentage
   variaties: ProductVariatie[]
   extras: ProductExtra[]
+  keukenbon: boolean
 }
 
-const leegProductForm: ProductForm = {
-  naam: '', prijs: '', categorie: '', prijsType: 'stuk', btw: 9,
-  variaties: [], extras: [],
-}
+function ProductSheet({ bestaand, startCategorie, onSluit }: { bestaand: Product | null; startCategorie: string; onSluit: () => void }) {
+  const { voegProductToe, updateProduct, verwijderProduct } = useProductStore()
+  const btwStandaard = useInstellingenStore((s) => s.btwStandaard)
+  const ruweCategorieen = useCategorieStore((s) => s.categorieen)
+  const categorieen = useMemo(() => [...ruweCategorieen].sort((a, b) => a.volgorde - b.volgorde), [ruweCategorieen])
 
-function formatPrijs(product: Product) {
-  const bedrag = product.prijs.toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })
-  return product.prijsType === 'kg' ? `${bedrag} / kg` : bedrag
-}
+  const [form, setForm] = useState<ProductForm>(() => bestaand
+    ? { naam: bestaand.naam, prijs: toonBedrag(bestaand.prijs), categorie: bestaand.categorie, prijsType: bestaand.prijsType, btw: bestaand.btw, variaties: bestaand.variaties ?? [], extras: bestaand.extras ?? [], keukenbon: Boolean(bestaand.keukenbon) }
+    : {
+        naam: '', prijs: '', categorie: startCategorie, prijsType: 'stuk', btw: btwStandaard, variaties: [], extras: [],
+        // Nieuw product neemt de keukenbon over van de rest van de categorie
+        keukenbon: useProductStore.getState().producten.some((p) => p.categorie === startCategorie && p.keukenbon),
+      })
+  const [bezig, setBezig] = useState(false)
 
-function ProductenTab() {
-  const { producten, voegProductToe, updateProduct, verwijderProduct } = useProductStore()
-  const rawCategorieen = useCategorieStore((s) => s.categorieen)
-  const categorieen = useMemo(
-    () => [...(rawCategorieen ?? [])].sort((a, b) => (a.volgorde ?? 0) - (b.volgorde ?? 0)),
-    [rawCategorieen]
-  )
+  const prijs = leesBedrag(form.prijs)
+  const heeftVariaties = form.variaties.length > 0
+  const fout =
+    !form.naam.trim() ? 'Vul een naam in'
+    : !heeftVariaties && !(prijs >= 0) ? 'Vul een geldige prijs in'
+    : !form.categorie ? 'Kies een categorie'
+    : form.variaties.some((v) => !v.naam.trim()) ? 'Elke variatie heeft een naam nodig'
+    : form.variaties.some((v) => !(v.prijs > 0)) ? 'Elke variatie heeft een prijs nodig'
+    : form.extras.some((e) => !e.naam.trim()) ? "Elke extra heeft een naam nodig"
+    : null
 
-  const [bewerkId, setBewerkId] = useState<string | null>(null)
-  const [toonForm, setToonForm] = useState(false)
-  const [form, setForm] = useState<ProductForm>(leegProductForm)
-
-  function openNieuw() {
-    setForm({ ...leegProductForm, categorie: categorieen[0]?.naam ?? '' })
-    setBewerkId(null)
-    setToonForm(true)
-  }
-  function openBewerk(p: Product) {
-    setForm({
-      naam: p.naam,
-      prijs: p.prijs.toString().replace('.', ','),
-      categorie: p.categorie,
-      prijsType: p.prijsType,
-      btw: p.btw,
-      variaties: p.variaties ?? [],
-      extras: p.extras ?? [],
-    })
-    setBewerkId(p.id)
-    setToonForm(true)
-  }
-  function sluiten() {
-    setToonForm(false); setBewerkId(null); setForm(leegProductForm)
-  }
-  function opslaan() {
-    const prijs = parseFloat(form.prijs.replace(',', '.'))
-    if (!form.naam.trim() || isNaN(prijs)) return
-    const data = {
-      naam: form.naam.trim(), prijs, categorie: form.categorie,
-      prijsType: form.prijsType, btw: form.btw,
-      variaties: form.variaties, extras: form.extras,
+  async function opslaan() {
+    if (fout || bezig) return
+    setBezig(true)
+    const data: Omit<Product, 'id'> = {
+      naam: form.naam.trim(),
+      // Met variaties is de basisprijs de goedkoopste variatie (zo staat hij op de tegel)
+      prijs: heeftVariaties ? Math.min(...form.variaties.map((v) => v.prijs)) : prijs,
+      categorie: form.categorie,
+      prijsType: form.prijsType,
+      btw: form.btw,
+      variaties: form.variaties.map((v) => ({ ...v, naam: v.naam.trim() })),
+      extras: form.extras.map((e) => ({ ...e, naam: e.naam.trim() })),
+      keukenbon: form.keukenbon,
     }
-    bewerkId ? updateProduct(bewerkId, data) : voegProductToe(data)
-    sluiten()
+    const ok = bestaand ? await updateProduct(bestaand.id, data) : await voegProductToe(data)
+    setBezig(false)
+    if (ok) onSluit()
   }
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-4">
-        <p className="text-sm" style={{ color: 'var(--pos-t2)' }}>{producten.length} producten</p>
-        <button
-          onClick={openNieuw}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm active:scale-95 transition-all shadow-sm"
-          style={{ backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }}
-          onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber-h)' }}
-          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber)' }}
-        >
-          <Plus size={15} /> Nieuw product
-        </button>
-      </div>
-
-      {/* Form */}
-      {toonForm && (
-        <div
-          className="rounded-2xl p-5 mb-4"
-          style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-        >
-          <h3 className="font-semibold mb-4 text-sm" style={{ color: 'var(--pos-t1)' }}>
-            {bewerkId ? 'Product bewerken' : 'Nieuw product'}
-          </h3>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="col-span-2">
-              <label className={labelCls}>Naam</label>
-              <input className={inputCls} placeholder="Productnaam"
-                value={form.naam} onChange={(e) => setForm({ ...form, naam: e.target.value })} />
-            </div>
-            <div>
-              <label className={labelCls}>Prijs (€)</label>
-              <input className={inputCls} placeholder="0,00"
-                value={form.prijs} onChange={(e) => setForm({ ...form, prijs: e.target.value })} />
-            </div>
-            <div>
-              <label className={labelCls}>Prijs type</label>
-              <select
-                className={inputCls}
-                value={form.prijsType}
-                onChange={(e) => setForm({ ...form, prijsType: e.target.value as 'stuk' | 'kg' })}
-                style={{ backgroundColor: 'var(--pos-elevated)', color: 'var(--pos-t1)' }}
-              >
-                <option value="stuk">Per stuk</option>
-                <option value="kg">Per kilogram</option>
-              </select>
-            </div>
-            <div>
-              <label className={labelCls}>Categorie</label>
-              <select
-                className={inputCls}
-                value={form.categorie}
-                onChange={(e) => setForm({ ...form, categorie: e.target.value })}
-                style={{ backgroundColor: 'var(--pos-elevated)', color: 'var(--pos-t1)' }}
-              >
-                {categorieen.map((c) => (
-                  <option key={c.id} value={c.naam}>{c.naam}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className={labelCls}>BTW</label>
-              <select
-                className={inputCls}
-                value={form.btw}
-                onChange={(e) => setForm({ ...form, btw: Number(e.target.value) as BtwPercentage })}
-                style={{ backgroundColor: 'var(--pos-elevated)', color: 'var(--pos-t1)' }}
-              >
-                <option value={0}>0%</option>
-                <option value={9}>9%</option>
-                <option value={21}>21%</option>
-              </select>
-            </div>
+    <Sheet onClose={onSluit} width={560} label="Product">
+      <SheetHeader title={bestaand ? 'Product bewerken' : 'Nieuw product'} onClose={onSluit} />
+      <form className="px-6 pb-6 space-y-6 overflow-y-auto scroll-thin" onSubmit={(e) => { e.preventDefault(); void opslaan() }}>
+        <div className="grid grid-cols-[1fr_150px] gap-3">
+          <div>
+            <Label>Naam</Label>
+            <TextField autoFocus={!bestaand} className="w-full" placeholder="Bijv. Kipburger" value={form.naam} onChange={(e) => setForm({ ...form, naam: e.target.value })} />
           </div>
-
-          {/* Variaties */}
-          <div className="mt-4 pt-4" style={{ borderTop: '1px solid var(--pos-border)' }}>
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--pos-t2)' }}>Variaties</p>
-              <button
-                type="button"
-                onClick={() => setForm((f) => ({
-                  ...f,
-                  variaties: [...f.variaties, { id: Date.now().toString(), naam: '', meerprijs: 0 }],
-                }))}
-                className="flex items-center gap-1 text-xs font-medium transition-colors"
-                style={{ color: 'var(--pos-amber)' }}
-                onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--pos-amber-h)' }}
-                onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--pos-amber)' }}
-              >
-                <Plus size={12} /> Toevoegen
-              </button>
-            </div>
-            {form.variaties.length === 0 ? (
-              <p className="text-xs italic" style={{ color: 'var(--pos-t3)' }}>Geen variaties (bijv. Medium, Large)</p>
+          <div>
+            <Label>{form.prijsType === 'kg' ? 'Prijs per kg' : 'Prijs'}</Label>
+            {heeftVariaties ? (
+              <div className="h-11 px-3.5 rounded-[12px] bg-[var(--fill-3)] grid items-center t-footnote text-[var(--label-3)]">Per variatie</div>
             ) : (
-              <div className="space-y-1.5">
-                {form.variaties.map((v) => (
-                  <div key={v.id} className="grid grid-cols-[1fr_88px_32px] gap-2 items-center">
-                    <input
-                      className={rowInputCls}
-                      placeholder="Naam (bijv. Large)"
-                      value={v.naam}
-                      onChange={(e) => setForm((f) => ({
-                        ...f,
-                        variaties: f.variaties.map((x) => x.id === v.id ? { ...x, naam: e.target.value } : x),
-                      }))}
-                    />
-                    <input
-                      className={rowInputCls}
-                      placeholder="€ 0,00"
-                      type="number"
-                      min={0}
-                      step={0.01}
-                      value={v.meerprijs === 0 ? '' : v.meerprijs}
-                      onChange={(e) => setForm((f) => ({
-                        ...f,
-                        variaties: f.variaties.map((x) => x.id === v.id ? { ...x, meerprijs: parseFloat(e.target.value) || 0 } : x),
-                      }))}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setForm((f) => ({ ...f, variaties: f.variaties.filter((x) => x.id !== v.id) }))}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--pos-t3)' }}
-                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.15)'; e.currentTarget.style.color = '#ef4444' }}
-                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
+              <BedragVeld waarde={form.prijs} onChange={(prijs) => setForm({ ...form, prijs })} />
             )}
-          </div>
-
-          {/* Extra's */}
-          <div className="mt-4 pt-4" style={{ borderTop: '1px solid var(--pos-border)' }}>
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--pos-t2)' }}>Extra's</p>
-              <button
-                type="button"
-                onClick={() => setForm((f) => ({
-                  ...f,
-                  extras: [...f.extras, { id: Date.now().toString(), naam: '', meerprijs: 0 }],
-                }))}
-                className="flex items-center gap-1 text-xs font-medium transition-colors"
-                style={{ color: 'var(--pos-amber)' }}
-                onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--pos-amber-h)' }}
-                onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--pos-amber)' }}
-              >
-                <Plus size={12} /> Toevoegen
-              </button>
-            </div>
-            {form.extras.length === 0 ? (
-              <p className="text-xs italic" style={{ color: 'var(--pos-t3)' }}>Geen extra's (bijv. Knoflooksaus)</p>
-            ) : (
-              <div className="space-y-1.5">
-                {form.extras.map((e) => (
-                  <div key={e.id} className="grid grid-cols-[1fr_88px_32px] gap-2 items-center">
-                    <input
-                      className={rowInputCls}
-                      placeholder="Naam (bijv. Knoflooksaus)"
-                      value={e.naam}
-                      onChange={(ev) => setForm((f) => ({
-                        ...f,
-                        extras: f.extras.map((x) => x.id === e.id ? { ...x, naam: ev.target.value } : x),
-                      }))}
-                    />
-                    <input
-                      className={rowInputCls}
-                      placeholder="€ 0,00"
-                      type="number"
-                      min={0}
-                      step={0.01}
-                      value={e.meerprijs === 0 ? '' : e.meerprijs}
-                      onChange={(ev) => setForm((f) => ({
-                        ...f,
-                        extras: f.extras.map((x) => x.id === e.id ? { ...x, meerprijs: parseFloat(ev.target.value) || 0 } : x),
-                      }))}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setForm((f) => ({ ...f, extras: f.extras.filter((x) => x.id !== e.id) }))}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--pos-t3)' }}
-                      onMouseEnter={(ev) => { ev.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.15)'; ev.currentTarget.style.color = '#ef4444' }}
-                      onMouseLeave={(ev) => { ev.currentTarget.style.backgroundColor = 'transparent'; ev.currentTarget.style.color = 'var(--pos-t3)' }}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="flex gap-2 mt-4 justify-end">
-            <button
-              onClick={sluiten}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm transition-colors"
-              style={{ color: 'var(--pos-t2)' }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-hover)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
-            >
-              <X size={14} /> Annuleren
-            </button>
-            <button
-              onClick={opslaan}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm active:scale-95 transition-all"
-              style={{ backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber-h)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber)' }}
-            >
-              <Check size={14} /> Opslaan
-            </button>
           </div>
         </div>
-      )}
 
-      {/* Table */}
-      <div
-        className="rounded-2xl overflow-hidden"
-        style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-      >
-        {producten.length === 0 ? (
-          <p className="py-16 text-center text-sm" style={{ color: 'var(--pos-t3)' }}>Geen producten. Voeg een product toe.</p>
-        ) : (
-          <table className="w-full">
-            <thead>
-              <tr style={{ borderBottom: '1px solid var(--pos-border)', backgroundColor: 'rgba(255,255,255,0.02)' }}>
-                <th className="text-left px-5 py-3 text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--pos-t2)' }}>Naam</th>
-                <th className="text-left px-5 py-3 text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--pos-t2)' }}>Categorie</th>
-                <th className="text-center px-4 py-3 text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--pos-t2)' }}>BTW</th>
-                <th className="text-right px-5 py-3 text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--pos-t2)' }}>Prijs</th>
-                <th className="px-5 py-3 w-24" />
-              </tr>
-            </thead>
-            <tbody>
-              {producten.map((p, idx) => (
-                <tr
-                  key={p.id}
-                  className="transition-colors"
-                  style={{ borderBottom: idx < producten.length - 1 ? '1px solid var(--pos-hover)' : 'none' }}
-                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.03)' }}
-                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
-                >
-                  <td className="px-5 py-3.5 font-medium text-sm" style={{ color: 'var(--pos-t1)' }}>{p.naam}</td>
-                  <td className="px-5 py-3.5">
-                    <span
-                      className="text-xs px-2.5 py-1 rounded-full font-medium"
-                      style={{ backgroundColor: 'var(--pos-border)', color: 'var(--pos-t2)' }}
-                    >
-                      {p.categorie}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3.5 text-center">
-                    <span
-                      className="text-xs font-semibold px-2 py-0.5 rounded-full"
-                      style={
-                        p.btw === 0
-                          ? { backgroundColor: 'var(--pos-border)', color: 'var(--pos-t2)' }
-                          : p.btw === 9
-                          ? { backgroundColor: 'rgba(37,99,235,0.15)', color: 'var(--pos-amber)' }
-                          : { backgroundColor: 'rgba(249,115,22,0.15)', color: '#f97316' }
-                      }
-                    >
-                      {p.btw}%
-                    </span>
-                  </td>
-                  <td className="px-5 py-3.5 text-right font-semibold text-sm" style={{ color: 'var(--pos-t1)' }}>{formatPrijs(p)}</td>
-                  <td className="px-5 py-3.5">
-                    <div className="flex gap-1.5 justify-end">
-                      <button
-                        onClick={() => openBewerk(p)}
-                        className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                        style={{ color: 'var(--pos-t3)' }}
-                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(37,99,235,0.12)'; e.currentTarget.style.color = 'var(--pos-amber)' }}
-                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                      >
-                        <Pencil size={15} />
-                      </button>
-                      <button
-                        onClick={() => verwijderProduct(p.id)}
-                        className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                        style={{ color: 'var(--pos-t3)' }}
-                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.15)'; e.currentTarget.style.color = '#ef4444' }}
-                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+        <div className="grid sm:grid-cols-2 gap-5">
+          <div>
+            <Label>Verkoop per</Label>
+            <Segmented
+              value={form.prijsType}
+              onChange={(prijsType) => setForm({ ...form, prijsType })}
+              options={[{ value: 'stuk', label: 'Stuk' }, { value: 'kg', label: 'Kilogram' }]}
+            />
+          </div>
+          <div>
+            <Label>Btw</Label>
+            <Segmented
+              value={String(form.btw)}
+              onChange={(v) => setForm({ ...form, btw: Number(v) as BtwPercentage })}
+              options={[{ value: '0', label: '0%' }, { value: '9', label: '9%' }, { value: '21', label: '21%' }]}
+            />
+          </div>
+        </div>
+
+        <div
+          className="flex items-center gap-3 rounded-[14px] px-4 py-3"
+          style={{ background: form.keukenbon ? 'var(--orange-tint)' : 'var(--fill-3)' }}
+        >
+          <span className="w-9 h-9 rounded-[10px] grid place-items-center text-white shrink-0" style={{ background: form.keukenbon ? 'var(--orange)' : 'var(--label-4)' }}>
+            <ChefHat size={18} />
+          </span>
+          <span className="flex-1 min-w-0">
+            <span className="block t-headline text-[var(--label)]">Keukenbon printen</span>
+            <span className="block t-footnote text-[var(--label-3)]">
+              Zit dit product in een bestelling, dan gaat de hele bestelling op een keukenbon.
+            </span>
+          </span>
+          <Toggle on={form.keukenbon} onChange={(keukenbon) => setForm({ ...form, keukenbon })} label="Keukenbon printen" />
+        </div>
+
+        <div>
+          <Label>Categorie</Label>
+          {categorieen.length === 0 ? (
+            <p className="t-footnote text-[var(--orange)]">Maak eerst een categorie aan (tab Categorieën).</p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {categorieen.map((c) => {
+                const actief = form.categorie === c.naam
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setForm({ ...form, categorie: c.naam })}
+                    className={`press h-9 pl-2.5 pr-3.5 rounded-full inline-flex items-center gap-2 t-subhead font-medium ${actief ? 'bg-[var(--label)] text-[var(--surface)]' : 'bg-[var(--fill-2)] text-[var(--label)]'}`}
+                  >
+                    <span className="w-3 h-3 rounded-full" style={{ background: c.kleur, boxShadow: '0 0 0 1.5px rgba(255,255,255,0.6)' }} />
+                    {c.naam}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        <RegelEditor
+          titel="Variaties"
+          uitleg="Bijv. Klein / Groot. De kassa vraagt dan welke variatie; de prijs is de volledige verkoopprijs."
+          leeg="Geen variaties"
+          regels={form.variaties}
+          bedragVan={(v) => v.prijs}
+          onNieuw={() => setForm((f) => ({ ...f, variaties: [...f.variaties, { id: crypto.randomUUID(), naam: '', prijs: 0 }] }))}
+          onWijzig={(regels, id, veld, waarde) => setForm((f) => ({
+            ...f,
+            variaties: id
+              ? regels.map((x) => x.id !== id ? x : veld === 'naam' ? { ...x, naam: waarde! } : { ...x, prijs: leesBedrag(waarde!) || 0 })
+              : regels,
+          }))}
+        />
+
+        <RegelEditor
+          titel="Extra's"
+          uitleg="Bijv. Extra saus of kaas. Bedrag = meerprijs (0 = gratis)."
+          leeg="Geen extra's"
+          regels={form.extras}
+          bedragVan={(e) => e.meerprijs}
+          onNieuw={() => setForm((f) => ({ ...f, extras: [...f.extras, { id: crypto.randomUUID(), naam: '', meerprijs: 0 }] }))}
+          onWijzig={(regels, id, veld, waarde) => setForm((f) => ({
+            ...f,
+            extras: id
+              ? regels.map((x) => x.id !== id ? x : veld === 'naam' ? { ...x, naam: waarde! } : { ...x, meerprijs: leesBedrag(waarde!) || 0 })
+              : regels,
+          }))}
+        />
+
+        <div className="space-y-3 pt-1">
+          <Button type="submit" variant="primary" size="lg" full disabled={!!fout || bezig}>
+            {bezig ? 'Opslaan…' : fout ?? 'Opslaan'}
+          </Button>
+          {bestaand && (
+            <VerwijderRegel
+              label="Product verwijderen"
+              onBevestig={async () => { if (await verwijderProduct(bestaand.id)) onSluit() }}
+            />
+          )}
+        </div>
+      </form>
+    </Sheet>
+  )
+}
+
+/** Keukenbon voor alle producten van een categorie in één keer aan of uit */
+function KeukenbonCategorieRij({ items }: { items: Product[] }) {
+  const zetKeukenbon = useProductStore((s) => s.zetKeukenbon)
+  const [bezig, setBezig] = useState(false)
+  const aan = items.filter((p) => p.keukenbon).length
+  async function zet(waarde: boolean) {
+    setBezig(true)
+    await zetKeukenbon(items.map((p) => p.id), waarde)
+    setBezig(false)
+  }
+  return (
+    <div className="flex items-center gap-3 px-4 min-h-12 py-2">
+      <ChefHat size={17} className="text-[var(--label-3)] shrink-0" />
+      <span className="flex-1 t-subhead text-[var(--label-2)]">
+        Keukenbon: <span className="tabular-nums">{aan} van {items.length}</span>
+      </span>
+      <Button size="sm" variant="gray" disabled={bezig || aan === items.length} onClick={() => void zet(true)}>Alles aan</Button>
+      <Button size="sm" variant="gray" disabled={bezig || aan === 0} onClick={() => void zet(false)}>Alles uit</Button>
     </div>
   )
 }
 
-// ─── CATEGORIEËN TAB ──────────────────────────────────────────────────────────
+function ProductenTab({ zoek }: { zoek: string }) {
+  const producten = useProductStore((s) => s.producten)
+  const ruweCategorieen = useCategorieStore((s) => s.categorieen)
+  const categorieen = useMemo(() => [...ruweCategorieen].sort((a, b) => a.volgorde - b.volgorde), [ruweCategorieen])
+  const [sheet, setSheet] = useState<{ p: Product | null; cat: string } | null>(null)
 
-type CategorieForm = { naam: string; kleur: string }
-const leegCatForm: CategorieForm = { naam: '', kleur: '#E5E7EB' }
+  // Groeperen per categorie in kassavolgorde; producten zonder bekende categorie onderaan
+  const groepen = useMemo(() => {
+    const q = zoek.trim().toLowerCase()
+    const gefilterd = q ? producten.filter((p) => p.naam.toLowerCase().includes(q) || p.categorie.toLowerCase().includes(q)) : producten
+    const lijst: { cat: Categorie | null; naam: string; items: Product[] }[] = categorieen.map((c) => ({
+      cat: c, naam: c.naam, items: gefilterd.filter((p) => p.categorie === c.naam).sort((a, b) => a.naam.localeCompare(b.naam, 'nl')),
+    }))
+    const bekend = new Set(categorieen.map((c) => c.naam))
+    const zonder = gefilterd.filter((p) => !bekend.has(p.categorie))
+    if (zonder.length) lijst.push({ cat: null, naam: 'Zonder categorie', items: zonder })
+    return lijst.filter((g) => g.items.length > 0 || (!q && g.cat))
+  }, [producten, categorieen, zoek])
+
+  if (producten.length === 0) {
+    return (
+      <div className="card">
+        <EmptyState
+          icon={<Package size={30} />}
+          title="Nog geen producten"
+          text={categorieen.length === 0 ? 'Begin met een categorie (bijv. Burgers), en voeg daarna producten toe.' : 'Voeg je eerste product toe.'}
+          action={<Button variant="primary" onClick={() => setSheet({ p: null, cat: categorieen[0]?.naam ?? '' })}><Plus size={17} /> Product toevoegen</Button>}
+        />
+        {sheet && <ProductSheet bestaand={sheet.p} startCategorie={sheet.cat} onSluit={() => setSheet(null)} />}
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-7">
+      {groepen.length === 0 && (
+        <div className="card"><EmptyState icon={<Search size={28} />} title="Niets gevonden" text={`Geen producten voor “${zoek}”.`} /></div>
+      )}
+      {groepen.map((g) => (
+        <Section
+          key={g.naam}
+          title={
+            <span className="inline-flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full" style={{ background: g.cat?.kleur ?? 'var(--label-4)' }} />
+              {g.naam} <span className="text-[var(--label-4)] normal-case tracking-normal">· {g.items.length}</span>
+            </span>
+          }
+        >
+          {g.items.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => setSheet({ p, cat: p.categorie })}
+              className="w-full flex items-center gap-3 px-4 min-h-[58px] py-2 text-left hover:bg-[var(--fill-3)] active:bg-[var(--fill-2)] transition-colors"
+            >
+              <span className="flex-1 min-w-0">
+                <span className="block t-headline text-[var(--label)] truncate">{p.naam}</span>
+                {(p.variaties?.length || p.extras?.length || p.prijsType === 'kg' || p.keukenbon) ? (
+                  <span className="flex flex-wrap gap-1.5 mt-1">
+                    {p.keukenbon && <Badge tone="orange"><ChefHat size={11} /> Keuken</Badge>}
+                    {p.prijsType === 'kg' && <Badge tone="orange"><Scale size={11} /> per kg</Badge>}
+                    {!!p.variaties?.length && <Badge tone="accent">{p.variaties.length} variaties</Badge>}
+                    {!!p.extras?.length && <Badge>{p.extras.length} extra's</Badge>}
+                  </span>
+                ) : null}
+              </span>
+              <span className="t-footnote text-[var(--label-3)] tabular-nums w-10 text-right">{p.btw}%</span>
+              <span className="t-headline tabular-nums text-[var(--label)] w-24 text-right">
+                {p.variaties?.length ? <span className="t-footnote text-[var(--label-3)] font-normal mr-1">vanaf</span> : null}
+                {fmtEuro(p.prijs)}
+              </span>
+              <ChevronRight size={18} className="text-[var(--label-4)] shrink-0" />
+            </button>
+          ))}
+          {g.cat && (
+            <button type="button" onClick={() => setSheet({ p: null, cat: g.naam })} className="w-full flex items-center gap-2 px-4 h-12 t-subhead font-medium text-[var(--accent-text)] hover:bg-[var(--fill-3)] transition-colors">
+              <Plus size={17} /> Product in {g.naam}
+            </button>
+          )}
+          {g.items.length > 1 && <KeukenbonCategorieRij items={g.items} />}
+        </Section>
+      ))}
+      {sheet && <ProductSheet bestaand={sheet.p} startCategorie={sheet.cat} onSluit={() => setSheet(null)} />}
+    </div>
+  )
+}
+
+// ─── CATEGORIEËN ──────────────────────────────────────────────────────────────
+
+function CategorieSheet({ bestaand, onSluit }: { bestaand: Categorie | null; onSluit: () => void }) {
+  const { categorieen, voegCategorieToe, updateCategorie, verwijderCategorie } = useCategorieStore()
+  const aantalProducten = useProductStore((s) => (bestaand ? s.producten.filter((p) => p.categorie === bestaand.naam).length : 0))
+  const [naam, setNaam] = useState(bestaand?.naam ?? '')
+  const [kleur, setKleur] = useState(bestaand?.kleur ?? CATEGORIE_KLEUREN[categorieen.length % CATEGORIE_KLEUREN.length]!)
+  const [bezig, setBezig] = useState(false)
+  const dubbel = categorieen.some((c) => c.id !== bestaand?.id && c.naam.toLowerCase() === naam.trim().toLowerCase())
+
+  async function opslaan() {
+    if (!naam.trim() || dubbel || bezig) return
+    setBezig(true)
+    const ok = bestaand
+      ? await updateCategorie(bestaand.id, { naam: naam.trim(), kleur })
+      : await voegCategorieToe({ naam: naam.trim(), kleur })
+    setBezig(false)
+    if (ok) onSluit()
+  }
+
+  return (
+    <Sheet onClose={onSluit} width={460} label="Categorie">
+      <SheetHeader title={bestaand ? 'Categorie bewerken' : 'Nieuwe categorie'} onClose={onSluit} />
+      <form className="px-6 pb-6 space-y-6 overflow-y-auto" onSubmit={(e) => { e.preventDefault(); void opslaan() }}>
+        {/* Voorbeeldtegel zoals op de kassa */}
+        <div className="flex justify-center">
+          <div
+            className="w-[168px] h-[104px] rounded-[18px] p-3.5 flex flex-col justify-between relative overflow-hidden"
+            style={{ background: `linear-gradient(160deg, color-mix(in srgb, ${kleur} 16%, var(--surface)), color-mix(in srgb, ${kleur} 7%, var(--surface)))`, boxShadow: 'var(--shadow-card)' }}
+          >
+            <span className="absolute left-0 top-0 bottom-0 w-[5px]" style={{ background: kleur }} />
+            <span className="t-headline text-[var(--label)] truncate">{naam || 'Categorie'}</span>
+            <span className="t-subhead tabular-nums text-[var(--label-2)]">€ 6,50</span>
+          </div>
+        </div>
+        <div>
+          <Label>Naam</Label>
+          <TextField autoFocus className="w-full" placeholder="Bijv. Burgers" value={naam} onChange={(e) => setNaam(e.target.value)} />
+          {dubbel && <p className="t-footnote text-[var(--red)] mt-1.5">Deze naam bestaat al.</p>}
+          {bestaand && aantalProducten > 0 && naam.trim() && naam.trim() !== bestaand.naam && (
+            <p className="t-footnote text-[var(--label-3)] mt-1.5">De {aantalProducten} producten verhuizen mee naar de nieuwe naam.</p>
+          )}
+        </div>
+        <div>
+          <Label>Kleur</Label>
+          <div className="flex flex-wrap gap-2.5 items-center">
+            {CATEGORIE_KLEUREN.map((k) => (
+              <button
+                key={k}
+                type="button"
+                aria-label={k}
+                onClick={() => setKleur(k)}
+                className="press w-9 h-9 rounded-full grid place-items-center"
+                style={{ background: k, boxShadow: kleur.toLowerCase() === k.toLowerCase() ? `0 0 0 3px var(--surface), 0 0 0 5px ${k}` : 'none' }}
+              >
+                {kleur.toLowerCase() === k.toLowerCase() && <Check size={16} strokeWidth={3} className="text-white" />}
+              </button>
+            ))}
+            <label className="press w-9 h-9 rounded-full grid place-items-center cursor-pointer bg-[conic-gradient(red,yellow,lime,cyan,blue,magenta,red)]" title="Eigen kleur">
+              <input type="color" value={kleur} onChange={(e) => setKleur(e.target.value)} className="sr-only" />
+            </label>
+          </div>
+        </div>
+        <div className="space-y-3">
+          <Button type="submit" variant="primary" size="lg" full disabled={!naam.trim() || dubbel || bezig}>
+            {bezig ? 'Opslaan…' : 'Opslaan'}
+          </Button>
+          {bestaand && (
+            aantalProducten > 0 ? (
+              <p className="t-footnote text-[var(--label-3)] text-center">
+                Verwijderen kan pas als er geen producten meer in staan ({aantalProducten}).
+              </p>
+            ) : (
+              <VerwijderRegel label="Categorie verwijderen" onBevestig={async () => { if (await verwijderCategorie(bestaand.id)) onSluit() }} />
+            )
+          )}
+        </div>
+      </form>
+    </Sheet>
+  )
+}
 
 function CategorieenTab() {
-  const { categorieen, voegCategorieToe, updateCategorie, verwijderCategorie, verplaatsOmhoog, verplaatsOmlaag } =
-    useCategorieStore()
-
-  const sorted = useMemo(
-    () => [...(categorieen ?? [])].sort((a, b) => (a.volgorde ?? 0) - (b.volgorde ?? 0)),
-    [categorieen]
-  )
-
-  const [bewerkId, setBewerkId] = useState<string | null>(null)
-  const [toonForm, setToonForm] = useState(false)
-  const [form, setForm] = useState<CategorieForm>(leegCatForm)
-
-  function openNieuw() { setForm(leegCatForm); setBewerkId(null); setToonForm(true) }
-  function openBewerk(c: Categorie) { setForm({ naam: c.naam, kleur: c.kleur }); setBewerkId(c.id); setToonForm(true) }
-  function sluiten() { setToonForm(false); setBewerkId(null); setForm(leegCatForm) }
-  function opslaan() {
-    if (!form.naam.trim()) return
-    bewerkId
-      ? updateCategorie(bewerkId, { naam: form.naam.trim(), kleur: form.kleur })
-      : voegCategorieToe({ naam: form.naam.trim(), kleur: form.kleur })
-    sluiten()
-  }
+  const { categorieen, verplaatsOmhoog, verplaatsOmlaag } = useCategorieStore()
+  const producten = useProductStore((s) => s.producten)
+  const sorted = useMemo(() => [...categorieen].sort((a, b) => a.volgorde - b.volgorde), [categorieen])
+  const [sheet, setSheet] = useState<{ c: Categorie | null } | null>(null)
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-4">
-        <p className="text-sm" style={{ color: 'var(--pos-t2)' }}>{categorieen.length} categorieën</p>
-        <button
-          onClick={openNieuw}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm active:scale-95 transition-all shadow-sm"
-          style={{ backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }}
-          onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber-h)' }}
-          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber)' }}
-        >
-          <Plus size={15} /> Nieuwe categorie
-        </button>
-      </div>
-
-      {toonForm && (
-        <div
-          className="rounded-2xl p-5 mb-4"
-          style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-        >
-          <h3 className="font-semibold mb-4 text-sm" style={{ color: 'var(--pos-t1)' }}>
-            {bewerkId ? 'Categorie bewerken' : 'Nieuwe categorie'}
-          </h3>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={labelCls}>Naam</label>
-              <input className={inputCls} placeholder="Categorienaam"
-                value={form.naam} onChange={(e) => setForm({ ...form, naam: e.target.value })} />
-            </div>
-            <div>
-              <label className={labelCls}>Kleur (tegels)</label>
-              <div className="flex gap-2 items-center">
-                <input
-                  type="color"
-                  value={form.kleur}
-                  onChange={(e) => setForm({ ...form, kleur: e.target.value })}
-                  className="w-10 h-10 rounded-xl cursor-pointer p-0.5"
-                  style={{ backgroundColor: 'var(--pos-elevated)', border: '1px solid var(--pos-border)' }}
-                />
-                <input className={`${inputCls} flex-1`} value={form.kleur}
-                  onChange={(e) => setForm({ ...form, kleur: e.target.value })} />
-              </div>
-            </div>
-          </div>
-          <div className="flex gap-2 mt-4 justify-end">
-            <button
-              onClick={sluiten}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm transition-colors"
-              style={{ color: 'var(--pos-t2)' }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-hover)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
-            >
-              <X size={14} /> Annuleren
-            </button>
-            <button
-              onClick={opslaan}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm active:scale-95 transition-all"
-              style={{ backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber-h)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber)' }}
-            >
-              <Check size={14} /> Opslaan
-            </button>
-          </div>
-        </div>
-      )}
-
-      <div
-        className="rounded-2xl overflow-hidden"
-        style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-      >
+    <>
+      <Section title="Volgorde op de kassa" footer="Gebruik de pijltjes om de volgorde van de categoriebalk op de kassa te wijzigen.">
         {sorted.length === 0 ? (
-          <p className="py-16 text-center text-sm" style={{ color: 'var(--pos-t3)' }}>Geen categorieën.</p>
-        ) : (
-          <div>
-            {sorted.map((cat, idx) => (
-              <div
-                key={cat.id}
-                className="flex items-center gap-4 px-5 py-4 transition-colors"
-                style={{ borderBottom: idx < sorted.length - 1 ? '1px solid var(--pos-hover)' : 'none' }}
-                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.03)' }}
-                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
-              >
-                <div
-                  className="w-8 h-8 rounded-xl shrink-0"
-                  style={{ backgroundColor: cat.kleur, border: '1px solid var(--pos-border)' }}
-                />
-                <div className="flex-1 min-w-0">
-                  <p className="font-medium text-sm" style={{ color: 'var(--pos-t1)' }}>{cat.naam}</p>
-                  <p className="text-xs" style={{ color: 'var(--pos-t3)' }}>Volgorde {cat.volgorde}</p>
-                </div>
-                <div className="flex flex-col gap-0.5">
-                  <button
-                    onClick={() => verplaatsOmhoog(cat.id)}
-                    disabled={idx === 0}
-                    className="w-7 h-6 rounded flex items-center justify-center transition-colors disabled:opacity-25"
-                    style={{ color: 'var(--pos-t3)' }}
-                    onMouseEnter={(e) => { if (!e.currentTarget.disabled) { e.currentTarget.style.backgroundColor = 'var(--pos-border)'; e.currentTarget.style.color = 'var(--pos-t1)' } }}
-                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                  >
-                    <ChevronUp size={14} />
-                  </button>
-                  <button
-                    onClick={() => verplaatsOmlaag(cat.id)}
-                    disabled={idx === sorted.length - 1}
-                    className="w-7 h-6 rounded flex items-center justify-center transition-colors disabled:opacity-25"
-                    style={{ color: 'var(--pos-t3)' }}
-                    onMouseEnter={(e) => { if (!e.currentTarget.disabled) { e.currentTarget.style.backgroundColor = 'var(--pos-border)'; e.currentTarget.style.color = 'var(--pos-t1)' } }}
-                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                  >
-                    <ChevronDown size={14} />
-                  </button>
-                </div>
-                <div className="flex gap-1.5">
-                  <button
-                    onClick={() => openBewerk(cat)}
-                    className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                    style={{ color: 'var(--pos-t3)' }}
-                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(37,99,235,0.12)'; e.currentTarget.style.color = 'var(--pos-amber)' }}
-                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                  >
-                    <Pencil size={15} />
-                  </button>
-                  <button
-                    onClick={() => verwijderCategorie(cat.id)}
-                    className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                    style={{ color: 'var(--pos-t3)' }}
-                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.15)'; e.currentTarget.style.color = '#ef4444' }}
-                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
+          <EmptyState icon={<Layers size={28} />} title="Nog geen categorieën" text="Categorieën groeperen je producten op de kassa, bijv. Burgers, Friet en Dranken." />
+        ) : sorted.map((c, idx) => {
+          const aantal = producten.filter((p) => p.categorie === c.naam).length
+          return (
+            <div key={c.id} className="flex items-center gap-2 pl-4 pr-2 min-h-[60px]">
+              <button type="button" onClick={() => setSheet({ c })} className="flex-1 min-w-0 flex items-center gap-3 py-2 text-left">
+                <span className="w-9 h-9 rounded-[10px] shrink-0" style={{ background: c.kleur }} />
+                <span className="flex-1 min-w-0">
+                  <span className="block t-headline text-[var(--label)] truncate">{c.naam}</span>
+                  <span className="block t-footnote text-[var(--label-3)]">{aantal} product{aantal === 1 ? '' : 'en'}</span>
+                </span>
+              </button>
+              <div className="flex items-center gap-1">
+                <IconButton label="Omhoog" disabled={idx === 0} onClick={() => void verplaatsOmhoog(c.id)} className="disabled:opacity-25">
+                  <ChevronUp size={18} />
+                </IconButton>
+                <IconButton label="Omlaag" disabled={idx === sorted.length - 1} onClick={() => void verplaatsOmlaag(c.id)} className="disabled:opacity-25">
+                  <ChevronDown size={18} />
+                </IconButton>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
+              <ChevronRight size={18} className="text-[var(--label-4)] mx-1" />
+            </div>
+          )
+        })}
+      </Section>
+      {sheet && <CategorieSheet bestaand={sheet.c} onSluit={() => setSheet(null)} />}
+    </>
   )
 }
 
-// ─── KORTINGEN TAB ────────────────────────────────────────────────────────────
+// ─── KORTINGEN ────────────────────────────────────────────────────────────────
 
-const KORTING_META: Record<KortingType, { label: string; bg: string; color: string; icon: React.ElementType }> = {
-  stapel:     { label: 'Stapelkorting',    bg: 'rgba(37,99,235,0.15)', color: '#3B82F6', icon: Layers },
-  gratis:     { label: 'X + Y Gratis',     bg: 'rgba(16,185,129,0.15)',  color: '#10b981', icon: Gift },
-  percentage: { label: 'Percentagekorting', bg: 'rgba(37,99,235,0.10)', color: '#3B82F6', icon: Percent },
+const KORTING_META: Record<KortingType, { label: string; uitleg: string; icon: typeof Percent; kleur: string }> = {
+  percentage: { label: 'Procent',  uitleg: 'Bijv. 10% korting',            icon: Percent, kleur: '#007AFF' },
+  stapel:     { label: 'Bundel',   uitleg: 'Bijv. 3 voor € 10',            icon: Layers,  kleur: '#FF9500' },
+  gratis:     { label: 'Gratis',   uitleg: 'Bijv. koop 2, krijg 1 gratis', icon: Gift,    kleur: '#34C759' },
 }
 
 type KortingForm = {
@@ -605,378 +551,296 @@ type KortingForm = {
   actief: boolean
 }
 
-const leegKortingForm: KortingForm = {
-  naam: '', type: 'percentage',
-  aantalVoor: '', prijsVoor: '', koopAantal: '', gratisAantal: '', percentage: '',
-  productIds: [], vanDatum: '', totDatum: '', actief: true,
+function omschrijving(k: Pick<Korting, 'type' | 'aantalVoor' | 'prijsVoor' | 'koopAantal' | 'gratisAantal' | 'percentage'>) {
+  if (k.type === 'stapel') return `${k.aantalVoor ?? '?'} voor ${k.prijsVoor != null ? fmtEuro(k.prijsVoor) : '?'}`
+  if (k.type === 'gratis') return `Koop ${k.koopAantal ?? '?'}, krijg ${k.gratisAantal ?? '?'} gratis`
+  return `${k.percentage ?? '?'}% korting`
 }
 
-function kortingFormNaarObject(form: KortingForm): Omit<Korting, 'id'> {
-  return {
+function periode(k: Korting) {
+  if (!k.vanDatum && !k.totDatum) return null
+  const f = (d: string) => new Date(d).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' })
+  if (k.vanDatum && k.totDatum) return `${f(k.vanDatum)} – ${f(k.totDatum)}`
+  return k.vanDatum ? `Vanaf ${f(k.vanDatum)}` : `Tot ${f(k.totDatum!)}`
+}
+
+function KortingSheet({ bestaand, onSluit }: { bestaand: Korting | null; onSluit: () => void }) {
+  const { voegKortingToe, updateKorting, verwijderKorting } = useKortingStore()
+  const producten = useProductStore((s) => s.producten)
+  const [zoek, setZoek] = useState('')
+  const [bezig, setBezig] = useState(false)
+  const [form, setForm] = useState<KortingForm>(() => bestaand ? {
+    naam: bestaand.naam, type: bestaand.type,
+    aantalVoor: bestaand.aantalVoor != null ? String(bestaand.aantalVoor) : '',
+    prijsVoor: bestaand.prijsVoor != null ? toonBedrag(bestaand.prijsVoor) : '',
+    koopAantal: bestaand.koopAantal != null ? String(bestaand.koopAantal) : '',
+    gratisAantal: bestaand.gratisAantal != null ? String(bestaand.gratisAantal) : '',
+    percentage: bestaand.percentage != null ? String(bestaand.percentage) : '',
+    productIds: bestaand.productIds, vanDatum: bestaand.vanDatum ?? '', totDatum: bestaand.totDatum ?? '', actief: bestaand.actief,
+  } : {
+    naam: '', type: 'percentage', aantalVoor: '', prijsVoor: '', koopAantal: '', gratisAantal: '', percentage: '',
+    productIds: [], vanDatum: '', totDatum: '', actief: true,
+  })
+
+  const geheel = (s: string) => { const n = parseInt(s, 10); return Number.isFinite(n) && n > 0 ? n : undefined }
+  const obj: Omit<Korting, 'id'> = {
     naam: form.naam.trim(),
     type: form.type,
-    aantalVoor:   form.type === 'stapel'     ? parseInt(form.aantalVoor)   || undefined : undefined,
-    prijsVoor:    form.type === 'stapel'     ? parseFloat(form.prijsVoor.replace(',', '.')) || undefined : undefined,
-    koopAantal:   form.type === 'gratis'     ? parseInt(form.koopAantal)   || undefined : undefined,
-    gratisAantal: form.type === 'gratis'     ? parseInt(form.gratisAantal) || undefined : undefined,
-    percentage:   form.type === 'percentage' ? parseFloat(form.percentage) || undefined : undefined,
+    aantalVoor:   form.type === 'stapel' ? geheel(form.aantalVoor) : undefined,
+    prijsVoor:    form.type === 'stapel' ? (leesBedrag(form.prijsVoor) >= 0 ? leesBedrag(form.prijsVoor) : undefined) : undefined,
+    koopAantal:   form.type === 'gratis' ? geheel(form.koopAantal) : undefined,
+    gratisAantal: form.type === 'gratis' ? geheel(form.gratisAantal) : undefined,
+    percentage:   form.type === 'percentage' ? (() => { const n = leesBedrag(form.percentage); return n > 0 && n <= 100 ? n : undefined })() : undefined,
     productIds: form.productIds,
     vanDatum: form.vanDatum || null,
     totDatum: form.totDatum || null,
     actief: form.actief,
   }
-}
+  const fout =
+    !obj.naam ? 'Vul een naam in'
+    : form.type === 'percentage' && obj.percentage == null ? 'Vul een percentage tussen 1 en 100 in'
+    : form.type === 'stapel' && (obj.aantalVoor == null || obj.prijsVoor == null) ? 'Vul aantal en prijs in'
+    : form.type === 'gratis' && (obj.koopAantal == null || obj.gratisAantal == null) ? 'Vul beide aantallen in'
+    : form.vanDatum && form.totDatum && form.totDatum < form.vanDatum ? 'Einddatum ligt vóór de startdatum'
+    : null
 
-function KortingenTab() {
-  const { kortingen, voegKortingToe, updateKorting, verwijderKorting, toggleActief } = useKortingStore()
-  const producten = useProductStore((s) => s.producten)
-
-  const [bewerkId, setBewerkId] = useState<string | null>(null)
-  const [toonForm, setToonForm] = useState(false)
-  const [form, setForm] = useState<KortingForm>(leegKortingForm)
-
-  function openNieuw() { setForm(leegKortingForm); setBewerkId(null); setToonForm(true) }
-  function openBewerk(k: Korting) {
-    setForm({
-      naam: k.naam, type: k.type,
-      aantalVoor:   k.aantalVoor   != null ? String(k.aantalVoor) : '',
-      prijsVoor:    k.prijsVoor    != null ? String(k.prijsVoor).replace('.', ',') : '',
-      koopAantal:   k.koopAantal   != null ? String(k.koopAantal) : '',
-      gratisAantal: k.gratisAantal != null ? String(k.gratisAantal) : '',
-      percentage:   k.percentage   != null ? String(k.percentage) : '',
-      productIds: k.productIds,
-      vanDatum: k.vanDatum ?? '', totDatum: k.totDatum ?? '',
-      actief: k.actief,
-    })
-    setBewerkId(k.id); setToonForm(true)
-  }
-  function sluiten() { setToonForm(false); setBewerkId(null); setForm(leegKortingForm) }
-  function opslaan() {
-    if (!form.naam.trim()) return
-    const obj = kortingFormNaarObject(form)
-    bewerkId ? updateKorting(bewerkId, obj) : voegKortingToe(obj)
-    sluiten()
+  async function opslaan() {
+    if (fout || bezig) return
+    setBezig(true)
+    const ok = bestaand ? await updateKorting(bestaand.id, obj) : await voegKortingToe(obj)
+    setBezig(false)
+    if (ok) onSluit()
   }
 
-  function toggleProduct(id: string) {
-    setForm((f) => ({
-      ...f,
-      productIds: f.productIds.includes(id)
-        ? f.productIds.filter((p) => p !== id)
-        : [...f.productIds, id],
-    }))
+  const zichtbaar = useMemo(() => {
+    const q = zoek.trim().toLowerCase()
+    return [...producten].filter((p) => !q || p.naam.toLowerCase().includes(q)).sort((a, b) => a.naam.localeCompare(b.naam, 'nl'))
+  }, [producten, zoek])
+
+  function wisselProduct(id: string) {
+    setForm((f) => ({ ...f, productIds: f.productIds.includes(id) ? f.productIds.filter((x) => x !== id) : [...f.productIds, id] }))
   }
 
-  function formatPeriode(k: Korting) {
-    if (!k.vanDatum && !k.totDatum) return 'Altijd actief'
-    const van = k.vanDatum ? new Date(k.vanDatum).toLocaleDateString('nl-NL') : '...'
-    const tot = k.totDatum ? new Date(k.totDatum).toLocaleDateString('nl-NL') : '...'
-    return `${van} – ${tot}`
-  }
-
-  function kortingOmschrijving(k: Korting) {
-    if (k.type === 'stapel') return `${k.aantalVoor ?? '?'} voor €${k.prijsVoor?.toFixed(2).replace('.', ',') ?? '?'}`
-    if (k.type === 'gratis') return `Koop ${k.koopAantal ?? '?'}, krijg ${k.gratisAantal ?? '?'} gratis`
-    if (k.type === 'percentage') return `${k.percentage ?? '?'}% korting`
-    return ''
-  }
+  const datumCls = 'w-full h-11 px-3.5 rounded-[12px] bg-[var(--fill-3)] text-[var(--label)] t-callout outline-none border border-transparent focus:border-[var(--accent)]'
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-4">
-        <p className="text-sm" style={{ color: 'var(--pos-t2)' }}>{kortingen.length} kortingen</p>
-        <button
-          onClick={openNieuw}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm active:scale-95 transition-all shadow-sm"
-          style={{ backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }}
-          onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber-h)' }}
-          onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber)' }}
-        >
-          <Plus size={15} /> Nieuwe korting
-        </button>
-      </div>
-
-      {/* Form */}
-      {toonForm && (
-        <div
-          className="rounded-2xl p-5 mb-4"
-          style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-        >
-          <h3 className="font-semibold mb-4 text-sm" style={{ color: 'var(--pos-t1)' }}>
-            {bewerkId ? 'Korting bewerken' : 'Nieuwe korting'}
-          </h3>
-          <div className="space-y-3">
-            <div>
-              <label className={labelCls}>Naam</label>
-              <input className={inputCls} placeholder="Kortingsnaam"
-                value={form.naam} onChange={(e) => setForm({ ...form, naam: e.target.value })} />
-            </div>
-
-            <div>
-              <label className={labelCls}>Type korting</label>
-              <div className="grid grid-cols-3 gap-2">
-                {(Object.keys(KORTING_META) as KortingType[]).map((t) => {
-                  const meta = KORTING_META[t]
-                  const Icon = meta.icon
-                  const isActive = form.type === t
-                  return (
-                    <button key={t} type="button"
-                      onClick={() => setForm({ ...form, type: t })}
-                      className="flex items-center gap-2 px-3 py-2.5 rounded-xl border-2 text-sm font-medium transition-all"
-                      style={
-                        isActive
-                          ? { borderColor: 'var(--pos-amber)', backgroundColor: 'rgba(37,99,235,0.12)', color: 'var(--pos-amber)' }
-                          : { borderColor: 'var(--pos-border)', backgroundColor: 'transparent', color: 'var(--pos-t2)' }
-                      }
-                      onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.backgroundColor = 'var(--pos-hover)' }}
-                      onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.backgroundColor = 'transparent' }}
-                    >
-                      <Icon size={14} /> {meta.label}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-
-            {form.type === 'stapel' && (
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className={labelCls}>Aantal (voor)</label>
-                  <input className={inputCls} placeholder="4" type="number" min={1}
-                    value={form.aantalVoor} onChange={(e) => setForm({ ...form, aantalVoor: e.target.value })} />
-                </div>
-                <div>
-                  <label className={labelCls}>Prijs (€)</label>
-                  <input className={inputCls} placeholder="10,00"
-                    value={form.prijsVoor} onChange={(e) => setForm({ ...form, prijsVoor: e.target.value })} />
-                </div>
-              </div>
-            )}
-            {form.type === 'gratis' && (
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className={labelCls}>Koop aantal</label>
-                  <input className={inputCls} placeholder="3" type="number" min={1}
-                    value={form.koopAantal} onChange={(e) => setForm({ ...form, koopAantal: e.target.value })} />
-                </div>
-                <div>
-                  <label className={labelCls}>Gratis aantal</label>
-                  <input className={inputCls} placeholder="1" type="number" min={1}
-                    value={form.gratisAantal} onChange={(e) => setForm({ ...form, gratisAantal: e.target.value })} />
-                </div>
-              </div>
-            )}
-            {form.type === 'percentage' && (
-              <div>
-                <label className={labelCls}>Percentage (%)</label>
-                <input className={inputCls} placeholder="10" type="number" min={1} max={100}
-                  value={form.percentage} onChange={(e) => setForm({ ...form, percentage: e.target.value })} />
-              </div>
-            )}
-
-            <div>
-              <label className={labelCls}>
-                Van toepassing op producten{' '}
-                <span className="font-normal" style={{ color: 'var(--pos-t3)' }}>(leeg = alle producten)</span>
-              </label>
-              <div
-                className="rounded-xl overflow-hidden max-h-44 overflow-y-auto"
-                style={{ border: '1px solid var(--pos-border)', backgroundColor: 'var(--pos-elevated)' }}
-              >
-                {producten.map((p, idx) => (
-                  <label
-                    key={p.id}
-                    className="flex items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors"
-                    style={{ borderBottom: idx < producten.length - 1 ? '1px solid var(--pos-hover)' : 'none' }}
-                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-hover)' }}
-                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
-                  >
-                    <input type="checkbox"
-                      checked={form.productIds.includes(p.id)}
-                      onChange={() => toggleProduct(p.id)}
-                      className="w-4 h-4 rounded accent-[var(--pos-amber)]"
-                    />
-                    <span className="text-sm" style={{ color: 'var(--pos-t1)' }}>{p.naam}</span>
-                    <span className="text-xs ml-auto" style={{ color: 'var(--pos-t2)' }}>{p.categorie}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className={labelCls}>Geldig van</label>
-                <input type="date" className={inputCls}
-                  value={form.vanDatum} onChange={(e) => setForm({ ...form, vanDatum: e.target.value })} />
-              </div>
-              <div>
-                <label className={labelCls}>Geldig tot</label>
-                <input type="date" className={inputCls}
-                  value={form.totDatum} onChange={(e) => setForm({ ...form, totDatum: e.target.value })} />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between py-1">
-              <span className="text-sm font-medium" style={{ color: 'var(--pos-t1)' }}>Korting actief</span>
-              <Toggle aan={form.actief} onChange={(v) => setForm({ ...form, actief: v })} />
-            </div>
-          </div>
-
-          <div className="flex gap-2 mt-5 justify-end">
-            <button
-              onClick={sluiten}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm transition-colors"
-              style={{ color: 'var(--pos-t2)' }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-hover)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
-            >
-              <X size={14} /> Annuleren
-            </button>
-            <button
-              onClick={opslaan}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm active:scale-95 transition-all"
-              style={{ backgroundColor: 'var(--pos-amber)', color: 'var(--pos-amber-t)' }}
-              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber-h)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--pos-amber)' }}
-            >
-              <Check size={14} /> Opslaan
-            </button>
-          </div>
+    <Sheet onClose={onSluit} width={560} label="Korting">
+      <SheetHeader title={bestaand ? 'Korting bewerken' : 'Nieuwe korting'} subtitle={fout ? undefined : omschrijving(obj)} onClose={onSluit} />
+      <form className="px-6 pb-6 space-y-6 overflow-y-auto scroll-thin" onSubmit={(e) => { e.preventDefault(); void opslaan() }}>
+        <div>
+          <Label>Naam</Label>
+          <TextField autoFocus={!bestaand} className="w-full" placeholder="Bijv. Weekendactie" value={form.naam} onChange={(e) => setForm({ ...form, naam: e.target.value })} />
         </div>
-      )}
 
-      {/* List */}
-      <div
-        className="rounded-2xl overflow-hidden"
-        style={{ backgroundColor: 'var(--pos-card)', border: '1px solid var(--pos-border)' }}
-      >
-        {kortingen.length === 0 ? (
-          <p className="py-16 text-center text-sm" style={{ color: 'var(--pos-t3)' }}>Geen kortingen. Maak een korting aan.</p>
-        ) : (
-          <div>
-            {kortingen.map((k, idx) => {
-              const meta = KORTING_META[k.type]
-              const Icon = meta.icon
+        <div>
+          <Label>Soort</Label>
+          <div className="grid grid-cols-3 gap-2">
+            {(Object.keys(KORTING_META) as KortingType[]).map((t) => {
+              const m = KORTING_META[t]
+              const actief = form.type === t
               return (
-                <div
-                  key={k.id}
-                  className="flex items-center gap-4 px-5 py-4 transition-colors"
-                  style={{
-                    borderBottom: idx < kortingen.length - 1 ? '1px solid var(--pos-hover)' : 'none',
-                    opacity: k.actief ? 1 : 0.6,
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = k.actief ? 'rgba(16,185,129,0.04)' : 'rgba(255,255,255,0.02)' }}
-                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent' }}
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setForm({ ...form, type: t })}
+                  className="press flex flex-col items-start gap-2 p-3 rounded-[14px] text-left"
+                  style={{ background: actief ? `color-mix(in srgb, ${m.kleur} 14%, transparent)` : 'var(--fill-3)', boxShadow: actief ? `inset 0 0 0 2px ${m.kleur}` : 'none' }}
                 >
-                  <div
-                    className="w-1 h-10 rounded-full shrink-0"
-                    style={{ backgroundColor: k.actief ? '#22c55e' : 'var(--pos-t4)' }}
-                  />
-
-                  <span
-                    className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full shrink-0"
-                    style={{ backgroundColor: meta.bg, color: meta.color }}
-                  >
-                    <Icon size={11} /> {meta.label}
-                  </span>
-
-                  <div className="flex-1 min-w-0">
-                    <p className="font-semibold text-sm" style={{ color: 'var(--pos-t1)' }}>{k.naam}</p>
-                    <p className="text-xs mt-0.5" style={{ color: 'var(--pos-t2)' }}>
-                      {kortingOmschrijving(k)} · {formatPeriode(k)}
-                    </p>
-                    {k.productIds.length > 0 && (
-                      <p className="text-xs mt-0.5" style={{ color: 'var(--pos-t3)' }}>
-                        {k.productIds.length} product{k.productIds.length !== 1 ? 'en' : ''}
-                      </p>
-                    )}
-                  </div>
-
-                  <Toggle aan={k.actief} onChange={() => toggleActief(k.id)} />
-
-                  <div className="flex gap-1.5 shrink-0">
-                    <button
-                      onClick={() => openBewerk(k)}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--pos-t3)' }}
-                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(37,99,235,0.12)'; e.currentTarget.style.color = 'var(--pos-amber)' }}
-                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                    >
-                      <Pencil size={15} />
-                    </button>
-                    <button
-                      onClick={() => verwijderKorting(k.id)}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-                      style={{ color: 'var(--pos-t3)' }}
-                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'rgba(239,68,68,0.15)'; e.currentTarget.style.color = '#ef4444' }}
-                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = 'var(--pos-t3)' }}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                </div>
+                  <span className="w-8 h-8 rounded-[9px] grid place-items-center text-white" style={{ background: m.kleur }}><m.icon size={17} /></span>
+                  <span className="t-headline text-[var(--label)]">{m.label}</span>
+                  <span className="t-caption text-[var(--label-3)] -mt-1">{m.uitleg}</span>
+                </button>
               )
             })}
           </div>
-        )}
-      </div>
+        </div>
 
-      {kortingen.some((k) => k.actief) && (
-        <p className="text-xs mt-3 flex items-center gap-1.5" style={{ color: 'var(--pos-t3)' }}>
-          <span className="w-2 h-2 rounded-full bg-green-400 inline-block" />
-          Groene balk = korting is actief
-        </p>
-      )}
-    </div>
+        {form.type === 'percentage' && (
+          <div className="w-40">
+            <Label>Percentage</Label>
+            <div className="relative">
+              <TextField inputMode="decimal" className="w-full pr-8 tabular-nums" placeholder="10" value={form.percentage} onChange={(e) => setForm({ ...form, percentage: e.target.value.replace(/[^0-9.,]/g, '') })} />
+              <span className="absolute right-3.5 top-1/2 -translate-y-1/2 t-callout text-[var(--label-3)]">%</span>
+            </div>
+          </div>
+        )}
+        {form.type === 'stapel' && (
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Aantal</Label>
+              <TextField inputMode="numeric" className="w-full tabular-nums" placeholder="3" value={form.aantalVoor} onChange={(e) => setForm({ ...form, aantalVoor: e.target.value.replace(/\D/g, '') })} />
+            </div>
+            <div>
+              <Label>Voor samen</Label>
+              <BedragVeld waarde={form.prijsVoor} onChange={(prijsVoor) => setForm({ ...form, prijsVoor })} placeholder="10,00" />
+            </div>
+          </div>
+        )}
+        {form.type === 'gratis' && (
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Koop</Label>
+              <TextField inputMode="numeric" className="w-full tabular-nums" placeholder="2" value={form.koopAantal} onChange={(e) => setForm({ ...form, koopAantal: e.target.value.replace(/\D/g, '') })} />
+            </div>
+            <div>
+              <Label>Krijg gratis</Label>
+              <TextField inputMode="numeric" className="w-full tabular-nums" placeholder="1" value={form.gratisAantal} onChange={(e) => setForm({ ...form, gratisAantal: e.target.value.replace(/\D/g, '') })} />
+            </div>
+          </div>
+        )}
+
+        <div>
+          <Label extra={form.productIds.length > 0 && (
+            <button type="button" onClick={() => setForm({ ...form, productIds: [] })} className="t-footnote font-semibold text-[var(--accent-text)]">Alles wissen</button>
+          )}>
+            Geldt voor {form.productIds.length === 0 ? 'alle producten' : `${form.productIds.length} product${form.productIds.length === 1 ? '' : 'en'}`}
+          </Label>
+          <div className="rounded-[14px] bg-[var(--fill-3)] overflow-hidden">
+            <div className="relative border-b border-[var(--separator)]">
+              <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--label-3)]" />
+              <input value={zoek} onChange={(e) => setZoek(e.target.value)} placeholder="Zoek product" className="w-full h-10 pl-10 pr-3 bg-transparent t-subhead text-[var(--label)] placeholder:text-[var(--label-4)] outline-none" />
+            </div>
+            <div className="max-h-52 overflow-y-auto scroll-thin divide-y divide-[var(--separator)]">
+              {zichtbaar.map((p) => {
+                const aan = form.productIds.includes(p.id)
+                return (
+                  <button key={p.id} type="button" onClick={() => wisselProduct(p.id)} className="w-full flex items-center gap-3 px-3.5 h-11 text-left hover:bg-[var(--fill-3)]">
+                    <span className={`w-[22px] h-[22px] rounded-full grid place-items-center shrink-0 transition-colors ${aan ? 'bg-[var(--accent)] text-white' : ''}`} style={aan ? undefined : { boxShadow: 'inset 0 0 0 1.5px var(--label-4)' }}>
+                      {aan && <Check size={14} strokeWidth={3} />}
+                    </span>
+                    <span className="flex-1 t-subhead text-[var(--label)] truncate">{p.naam}</span>
+                    <span className="t-footnote text-[var(--label-3)] truncate max-w-[40%]">{p.categorie}</span>
+                  </button>
+                )
+              })}
+              {zichtbaar.length === 0 && <p className="px-3.5 py-3 t-footnote text-[var(--label-3)]">Geen producten gevonden</p>}
+            </div>
+          </div>
+          <p className="t-footnote text-[var(--label-3)] mt-2">Niets aangevinkt = de korting geldt voor alles.</p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <Label>Vanaf</Label>
+            <input type="date" className={datumCls} value={form.vanDatum} onChange={(e) => setForm({ ...form, vanDatum: e.target.value })} />
+          </div>
+          <div>
+            <Label>Tot en met</Label>
+            <input type="date" className={datumCls} value={form.totDatum} onChange={(e) => setForm({ ...form, totDatum: e.target.value })} />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between rounded-[14px] bg-[var(--fill-3)] px-4 h-[54px]">
+          <span className="t-callout text-[var(--label)]">Actief</span>
+          <Toggle on={form.actief} onChange={(actief) => setForm({ ...form, actief })} label="Actief" />
+        </div>
+
+        <div className="space-y-3">
+          <Button type="submit" variant="primary" size="lg" full disabled={!!fout || bezig}>
+            {bezig ? 'Opslaan…' : fout ?? 'Opslaan'}
+          </Button>
+          {bestaand && <VerwijderRegel label="Korting verwijderen" onBevestig={async () => { if (await verwijderKorting(bestaand.id)) onSluit() }} />}
+        </div>
+      </form>
+    </Sheet>
   )
 }
 
-// ─── MAIN PAGE ────────────────────────────────────────────────────────────────
-
-export function ProductbeheerPage() {
-  const [actieveTab, setActieveTab] = useState<TabId>('producten')
+function KortingenTab() {
+  const { kortingen, toggleActief } = useKortingStore()
+  const [sheet, setSheet] = useState<{ k: Korting | null } | null>(null)
+  const vandaag = new Date().toISOString().slice(0, 10)
 
   return (
-    <div className="flex-1 overflow-y-auto p-6" style={{ backgroundColor: 'var(--pos-panel)' }}>
-      <div className="max-w-3xl mx-auto">
-        {/* Header */}
-        <div className="mb-6">
-          <h1 className="text-2xl font-bold" style={{ color: 'var(--pos-t1)' }}>Productbeheer</h1>
-          <p className="text-sm mt-0.5" style={{ color: 'var(--pos-t2)' }}>Beheer producten, categorieën en kortingen</p>
+    <>
+      <Section title="Kortingen" footer="Actieve kortingen worden automatisch toegepast op de kassa en staan op de bon.">
+        {kortingen.length === 0 ? (
+          <EmptyState icon={<Tag size={28} />} title="Nog geen kortingen" text="Bijv. 3 voor € 10, of koop 2 krijg 1 gratis." />
+        ) : kortingen.map((k) => {
+          const m = KORTING_META[k.type]
+          const verlopen = !!k.totDatum && k.totDatum < vandaag
+          const p = periode(k)
+          return (
+            <div key={k.id} className="flex items-center gap-3 px-4 min-h-[66px]">
+              <button type="button" onClick={() => setSheet({ k })} className={`flex-1 min-w-0 flex items-center gap-3 py-2.5 text-left transition-opacity ${k.actief && !verlopen ? '' : 'opacity-50'}`}>
+                <span className="w-9 h-9 rounded-[10px] grid place-items-center text-white shrink-0" style={{ background: m.kleur }}><m.icon size={18} /></span>
+                <span className="flex-1 min-w-0">
+                  <span className="block t-headline text-[var(--label)] truncate">{k.naam}</span>
+                  <span className="block t-footnote text-[var(--label-3)] truncate">
+                    {omschrijving(k)}
+                    {k.productIds.length > 0 ? ` · ${k.productIds.length} product${k.productIds.length === 1 ? '' : 'en'}` : ' · alle producten'}
+                    {p ? ` · ${p}` : ''}
+                  </span>
+                </span>
+                {verlopen && <Badge tone="red">Verlopen</Badge>}
+              </button>
+              <Toggle on={k.actief} onChange={() => void toggleActief(k.id)} label="Actief" />
+            </div>
+          )
+        })}
+      </Section>
+      {sheet && <KortingSheet bestaand={sheet.k} onSluit={() => setSheet(null)} />}
+    </>
+  )
+}
+
+// ─── PAGINA ───────────────────────────────────────────────────────────────────
+
+export function ProductbeheerPage() {
+  const [tab, setTab] = useState<TabId>('producten')
+  const [zoek, setZoek] = useState('')
+  const [nieuw, setNieuw] = useState<TabId | null>(null)
+  const aantalProducten = useProductStore((s) => s.producten.length)
+  const ruweCategorieen = useCategorieStore((s) => s.categorieen)
+  const eersteCategorie = useMemo(() => [...ruweCategorieen].sort((a, b) => a.volgorde - b.volgorde)[0]?.naam ?? '', [ruweCategorieen])
+
+  const nieuwLabel = tab === 'producten' ? 'Product' : tab === 'categorieen' ? 'Categorie' : 'Korting'
+
+  return (
+    <div className="flex-1 overflow-y-auto scroll-thin bg-[var(--bg)]">
+      <div className="max-w-[880px] mx-auto px-6 lg:px-10 py-8">
+        <PageHeader
+          title="Producten"
+          subtitle={`${aantalProducten} producten · ${ruweCategorieen.length} categorieën`}
+          actions={<Button variant="primary" onClick={() => setNieuw(tab)}><Plus size={18} /> {nieuwLabel}</Button>}
+        />
+
+        <div className="flex flex-col sm:flex-row gap-3 mb-7">
+          <div className="sm:w-[360px]">
+            <Segmented
+              value={tab}
+              onChange={(t) => { setTab(t); setZoek('') }}
+              options={[{ value: 'producten', label: 'Producten' }, { value: 'categorieen', label: 'Categorieën' }, { value: 'kortingen', label: 'Kortingen' }]}
+            />
+          </div>
+          {tab === 'producten' && (
+            <div className="relative flex-1">
+              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--label-3)]" />
+              <input
+                value={zoek}
+                onChange={(e) => setZoek(e.target.value)}
+                placeholder="Zoeken"
+                className="w-full h-9 pl-9 pr-9 rounded-[10px] bg-[var(--fill-2)] t-subhead text-[var(--label)] placeholder:text-[var(--label-3)] outline-none focus:ring-2 focus:ring-[var(--accent-tint-2)]"
+              />
+              {zoek && (
+                <button type="button" aria-label="Wissen" onClick={() => setZoek('')} className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 grid place-items-center rounded-full bg-[var(--label-4)] text-[var(--surface)]">
+                  <X size={13} strokeWidth={3} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Tabs */}
-        <div
-          className="flex gap-1 p-1 rounded-2xl mb-5 w-fit"
-          style={{ backgroundColor: 'var(--pos-page)' }}
-        >
-          {TABS.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActieveTab(tab.id)}
-              className="px-5 py-2 rounded-xl text-sm font-medium transition-all duration-150"
-              style={
-                actieveTab === tab.id
-                  ? { backgroundColor: 'var(--pos-card)', color: 'var(--pos-t1)', boxShadow: '0 1px 3px rgba(0,0,0,0.3)' }
-                  : { backgroundColor: 'transparent', color: 'var(--pos-t3)' }
-              }
-              onMouseEnter={(e) => {
-                if (actieveTab !== tab.id) e.currentTarget.style.color = 'var(--pos-t2)'
-              }}
-              onMouseLeave={(e) => {
-                if (actieveTab !== tab.id) e.currentTarget.style.color = 'var(--pos-t3)'
-              }}
-            >
-              {tab.label}
-            </button>
-          ))}
+        <div key={tab} className="anim-rise">
+          {tab === 'producten' && <ProductenTab zoek={zoek} />}
+          {tab === 'categorieen' && <CategorieenTab />}
+          {tab === 'kortingen' && <KortingenTab />}
         </div>
-
-        {/* Tab content */}
-        {actieveTab === 'producten'   && <ProductenTab />}
-        {actieveTab === 'categorieen' && <CategorieenTab />}
-        {actieveTab === 'kortingen'   && <KortingenTab />}
       </div>
+
+      {nieuw === 'producten' && <ProductSheet bestaand={null} startCategorie={eersteCategorie} onSluit={() => setNieuw(null)} />}
+      {nieuw === 'categorieen' && <CategorieSheet bestaand={null} onSluit={() => setNieuw(null)} />}
+      {nieuw === 'kortingen' && <KortingSheet bestaand={null} onSluit={() => setNieuw(null)} />}
     </div>
   )
 }

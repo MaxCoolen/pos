@@ -8,8 +8,18 @@ const electron = () => (window as any).electronAPI as {
   openKlantenscherm:  () => Promise<{ success: boolean }>
   sluitKlantenscherm: () => Promise<{ success: boolean }>
   detecteerSchermen:  () => Promise<number>
+  minimaliseerApp:    () => Promise<{ success: boolean }>
+  zetKlantenschermAuto?: (aan: boolean) => Promise<{ success: boolean }>
   isElectron: true
 } | undefined
+
+/**
+ * Vertelt Electron of het klantenscherm vanzelf moet openen zodra er een
+ * tweede scherm wordt aangesloten (en sluiten als het loskomt).
+ */
+export function meldKlantenschermAuto(aan: boolean): void {
+  void electron()?.zetKlantenschermAuto?.(aan)
+}
 
 // Browser-only state (irrelevant in Electron, main process beheert de vensters)
 let browserVenster: Window | null = null
@@ -63,6 +73,19 @@ export function isKlantenschermOpen(): boolean {
   const api = electron()
   if (api) return false // main process beheert state; geen synchrone check mogelijk
   return !!(browserVenster && !browserVenster.closed)
+}
+
+/**
+ * Minimaliseert de Electron app naar de taakbalk.
+ * In de browser heeft dit geen effect.
+ */
+export async function minimaliseerApp(): Promise<void> {
+  const api = electron()
+  if (api) {
+    await api.minimaliseerApp()
+    return
+  }
+  console.log('[schermBeheer] minimaliseer niet beschikbaar in browser')
 }
 
 /**

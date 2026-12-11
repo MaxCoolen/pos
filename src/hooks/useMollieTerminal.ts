@@ -1,274 +1,165 @@
 /**
- * useMollieTerminal
+ * useMollieTerminal — pinbetaling via de Mollie-terminal.
  *
- * Beheert de volledige Mollie Terminal betaalflow:
- *   terminals_laden → terminal_kiezen → betaling_starten → wachten (polling) → geslaagd/mislukt
+ *   idle → terminals_laden → terminal_kiezen → betaling_starten → wachten → geslaagd | mislukt
+ *                                                                        ↘ annuleren → (geannuleerd | wachten)
  *
- * Gebruik:
- *   const {
- *     status, foutmelding, terminals, changePaymentStateUrl,
- *     laadTerminals, startBetaling, simuleer, annuleer, opnieuw
- *   } = useMollieTerminal()
+ * Waterdicht-regels:
+ *  - Een betaling wordt aangemaakt met een idempotency-sleutel: een herhaald
+ *    verzoek kan nooit een tweede betaling op de terminal zetten.
+ *  - Annuleren annuleert de betaling óók op de terminal. Lukt dat niet (al
+ *    betaald / geen verbinding), dan blijven we de status volgen: zo kan een
+ *    betaalde klant nooit "kwijtraken".
+ *  - Netwerkfouten tijdens het wachten stoppen het volgen niet.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { getKassaTerminalId } from '../utils/kassaInstellingen'
+import { haalTerminalsOp, mollieApi, type MollieBetaling, type MollieTerminalInfo } from '../lib/mollie'
 
-const BACKEND_URL    = import.meta.env.VITE_BACKEND_URL as string | undefined
-const POLL_INTERVAL  = 2000
-const TAG            = '[useMollieTerminal]'
+export type { MollieTerminalInfo }
 
-// ─── types ────────────────────────────────────────────────────────────────────
+const POLL_INTERVAL = 2000
 
 export type MollieTerminalStatus =
-  | 'idle'             // beginstand
-  | 'terminals_laden'  // terminals ophalen via backend
-  | 'terminal_kiezen'  // wacht op terminalselectie door kassier
-  | 'betaling_starten' // PaymentIntent aanmaken
-  | 'wachten'          // wacht op kaart (polling actief)
-  | 'geslaagd'         // betaling gelukt ✓
-  | 'mislukt'          // betaling geweigerd / geannuleerd
-  | 'fout'             // technische fout
+  | 'idle'
+  | 'terminals_laden'
+  | 'terminal_kiezen'
+  | 'betaling_starten'
+  | 'wachten'
+  | 'annuleren'
+  | 'geslaagd'
+  | 'mislukt'
+  | 'fout'
 
-export interface MollieTerminalInfo {
-  id:          string
-  description: string
-  brand:       string
-  model:       string
-  status:      string
+const OK = new Set(['paid', 'authorized'])
+const MISLUKT: Record<string, string> = {
+  failed: 'Betaling geweigerd door kaart of terminal',
+  canceled: 'Betaling geannuleerd',
+  expired: 'Betaling verlopen — probeer opnieuw',
 }
-
-export interface MollieTerminalState {
-  status:                  MollieTerminalStatus
-  foutmelding:             string | null
-  terminals:               MollieTerminalInfo[]
-  geselecteerdeTerminalId: string | null
-  betalingId:              string | null
-  changePaymentStateUrl:   string | null
-}
-
-// ─── api helpers ──────────────────────────────────────────────────────────────
-
-function assertBackend(): void {
-  if (!BACKEND_URL) throw new Error('VITE_BACKEND_URL is niet ingesteld in .env')
-}
-
-async function apiGet<T>(path: string): Promise<T> {
-  assertBackend()
-  const res = await fetch(`${BACKEND_URL}${path}`)
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({})) as { error?: string }
-    throw new Error(body.error ?? `Backend fout: ${res.status}`)
-  }
-  return res.json() as Promise<T>
-}
-
-async function apiPost<T>(path: string, body: unknown): Promise<T> {
-  assertBackend()
-  const res = await fetch(`${BACKEND_URL}${path}`, {
-    method:  'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body:    JSON.stringify(body),
-  })
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({})) as { error?: string }
-    throw new Error(data.error ?? `Backend fout: ${res.status}`)
-  }
-  return res.json() as Promise<T>
-}
-
-// ─── Mollie payment statuses die de flow beëindigen ───────────────────────────
-
-const EIND_STATUSSEN_OK     = new Set(['paid', 'authorized'])
-const EIND_STATUSSEN_FOUT   = new Set(['failed', 'canceled', 'expired'])
-const EIND_STATUSSEN_FOUTLABEL: Record<string, string> = {
-  failed:   'Betaling geweigerd door kaart of terminal',
-  canceled: 'Betaling geannuleerd op de terminal',
-  expired:  'Betaling verlopen — probeer opnieuw',
-}
-
-// ─── hook ─────────────────────────────────────────────────────────────────────
 
 export function useMollieTerminal() {
-  const [state, setState] = useState<MollieTerminalState>({
-    status:                  'idle',
-    foutmelding:             null,
-    terminals:               [],
-    geselecteerdeTerminalId: null,
-    betalingId:              null,
-    changePaymentStateUrl:   null,
-  })
+  const geslagenTerminalId = getKassaTerminalId()
 
-  const pollRef      = useRef<ReturnType<typeof setInterval> | null>(null)
-  const betalingRef  = useRef<string | null>(null)
-  const isBezigRef   = useRef(false)
+  const [status, setStatus] = useState<MollieTerminalStatus>('idle')
+  const [foutmelding, setFoutmelding] = useState<string | null>(null)
+  const [terminals, setTerminals] = useState<MollieTerminalInfo[]>([])
+  const [betalingId, setBetalingId] = useState<string | null>(null)
+  const [testUrl, setTestUrl] = useState<string | null>(null)
+  const [verbindingWeg, setVerbindingWeg] = useState(false)
 
-  function stopPolling() {
-    if (pollRef.current) clearInterval(pollRef.current)
-    pollRef.current = null
+  const betalingRef = useRef<string | null>(null)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const actiefRef = useRef(true)
+  // Eén sleutel per poging. Alleen een nieuwe poging (opnieuw) krijgt een nieuwe.
+  const sleutelRef = useRef<string>(crypto.randomUUID())
+
+  const stopPolling = () => {
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = null
   }
 
-  // Stop polling on unmount
-  useEffect(() => () => stopPolling(), [])
+  useEffect(() => {
+    actiefRef.current = true
+    return () => { actiefRef.current = false; stopPolling() }
+  }, [])
 
-  // ── laadTerminals ──────────────────────────────────────────────────────────
+  const verwerk = useCallback((b: MollieBetaling): boolean => {
+    setTestUrl(b.testUrl)
+    if (OK.has(b.status)) { stopPolling(); setStatus('geslaagd'); return true }
+    if (b.status in MISLUKT) {
+      stopPolling(); setStatus('mislukt'); setFoutmelding(MISLUKT[b.status]!)
+      return true
+    }
+    return false
+  }, [])
+
+  const poll = useCallback(() => {
+    stopPolling()
+    timerRef.current = setTimeout(async () => {
+      const id = betalingRef.current
+      if (!id || !actiefRef.current) return
+      try {
+        const b = await mollieApi<MollieBetaling>({ actie: 'status', betalingId: id })
+        setVerbindingWeg(false)
+        if (!actiefRef.current || betalingRef.current !== id) return
+        if (verwerk(b)) return
+      } catch {
+        setVerbindingWeg(true) // blijf gewoon volgen
+      }
+      if (actiefRef.current && betalingRef.current === id) poll()
+    }, POLL_INTERVAL)
+  }, [verwerk])
 
   const laadTerminals = useCallback(async () => {
-    if (isBezigRef.current) return
-    isBezigRef.current = true
-
-    setState((prev) => ({ ...prev, status: 'terminals_laden', foutmelding: null }))
-    console.log(`${TAG} Terminals ophalen van backend…`)
-
+    setStatus('terminals_laden'); setFoutmelding(null)
     try {
-      const data = await apiGet<{ terminals: MollieTerminalInfo[] }>('/terminals')
-      console.log(`${TAG} Terminals opgehaald:`, data.terminals.length, data.terminals.map((t) => t.id))
-      setState((prev) => ({ ...prev, status: 'terminal_kiezen', terminals: data.terminals }))
+      const lijst = await haalTerminalsOp()
+      if (!actiefRef.current) return
+      setTerminals(lijst)
+      setStatus('terminal_kiezen')
     } catch (err) {
-      console.error(`${TAG} Terminals ophalen mislukt:`, (err as Error).message)
-      setState((prev) => ({ ...prev, status: 'fout', foutmelding: (err as Error).message }))
-    } finally {
-      isBezigRef.current = false
+      if (!actiefRef.current) return
+      setStatus('fout'); setFoutmelding((err as Error).message)
     }
   }, [])
 
-  // ── startBetaling ──────────────────────────────────────────────────────────
-
-  const startBetaling = useCallback(async (amountCents: number, terminalId: string) => {
-    if (isBezigRef.current) {
-      console.warn(`${TAG} startBetaling() genegeerd — flow is al bezig`)
-      return
-    }
-    isBezigRef.current = true
-    stopPolling()
-    betalingRef.current = null
-
-    console.log(`${TAG} Betaling starten: ${amountCents} centen op terminal ${terminalId}`)
-    setState((prev) => ({
-      ...prev,
-      status:                  'betaling_starten',
-      foutmelding:             null,
-      geselecteerdeTerminalId: terminalId,
-      betalingId:              null,
-      changePaymentStateUrl:   null,
-    }))
-
-    let betalingId: string
-    let changePaymentStateUrl: string | null = null
-
+  const startBetaling = useCallback(async (bedragCents: number, terminalId: string) => {
+    if (betalingRef.current) return // er loopt al een betaling
+    setStatus('betaling_starten'); setFoutmelding(null)
     try {
-      const data = await apiPost<{
-        id:                    string
-        status:                string
-        changePaymentStateUrl?: string
-      }>('/create-terminal-payment', { amount: amountCents, terminalId })
-
-      betalingId = data.id
-      changePaymentStateUrl = data.changePaymentStateUrl ?? null
-      console.log(`${TAG} Betaling aangemaakt: ${betalingId} (testmodus: ${changePaymentStateUrl !== null})`)
+      const b = await mollieApi<MollieBetaling>({
+        actie: 'start', bedragCents, terminalId, sleutel: sleutelRef.current,
+      })
+      if (!actiefRef.current) return
+      betalingRef.current = b.id
+      setBetalingId(b.id)
+      setStatus('wachten')
+      if (!verwerk(b)) poll()
     } catch (err) {
-      console.error(`${TAG} Betaling aanmaken mislukt:`, (err as Error).message)
-      setState((prev) => ({ ...prev, status: 'fout', foutmelding: (err as Error).message }))
-      isBezigRef.current = false
-      return
+      if (!actiefRef.current) return
+      // Onzeker of Mollie de betaling heeft aangemaakt: dezelfde sleutel blijft
+      // staan, dus "Opnieuw" geeft in dat geval dezelfde betaling terug.
+      setStatus('fout'); setFoutmelding((err as Error).message)
     }
+  }, [poll, verwerk])
 
-    betalingRef.current = betalingId
-    setState((prev) => ({ ...prev, status: 'wachten', betalingId, changePaymentStateUrl }))
-    isBezigRef.current = false  // polling loopt zelfstandig
-
-    console.log(`${TAG} Polling gestart voor betaling ${betalingId}…`)
-
-    pollRef.current = setInterval(async () => {
-      const id = betalingRef.current
-      if (!id) return
-
-      try {
-        const data = await apiGet<{
-          id:                    string
-          status:                string
-          changePaymentStateUrl?: string
-        }>(`/payment-status/${id}`)
-
-        console.log(`${TAG} Poll: status = ${data.status}`)
-
-        // Houd changePaymentStateUrl up-to-date (Mollie vernieuwt hem soms)
-        if (data.changePaymentStateUrl) {
-          setState((prev) => ({ ...prev, changePaymentStateUrl: data.changePaymentStateUrl! }))
-        }
-
-        if (EIND_STATUSSEN_OK.has(data.status)) {
-          stopPolling()
-          setState((prev) => ({ ...prev, status: 'geslaagd', changePaymentStateUrl: null }))
-        } else if (EIND_STATUSSEN_FOUT.has(data.status)) {
-          stopPolling()
-          setState((prev) => ({
-            ...prev,
-            status:      'mislukt',
-            foutmelding: EIND_STATUSSEN_FOUTLABEL[data.status] ?? data.status,
-          }))
-        }
-        // 'open' | 'pending' → blijf pollen
-      } catch {
-        // Tijdelijke netwerkfout — volgende poll gewoon opnieuw proberen
+  /** Annuleert op de terminal. Geeft true terug als de flow veilig gestopt is. */
+  const annuleer = useCallback(async (): Promise<boolean> => {
+    const id = betalingRef.current
+    if (!id) return true
+    stopPolling()
+    setStatus('annuleren')
+    try {
+      const b = await mollieApi<MollieBetaling>({ actie: 'annuleer', betalingId: id })
+      if (verwerk(b)) {
+        // canceled → veilig gestopt; paid → klant heeft toch betaald (geslaagd)
+        return b.status === 'canceled'
       }
-    }, POLL_INTERVAL)
-  }, [])
-
-  // ── simuleer ───────────────────────────────────────────────────────────────
-  // Testmodus: simuleert betaaluitkomst via POST /simulate-payment (backend proxy)
-
-  const simuleer = useCallback(async (simState: 'paid' | 'failed') => {
-    const paymentId = betalingRef.current
-    if (!paymentId) return
-    console.log(`${TAG} Simuleer '${simState}' voor ${paymentId}…`)
-    try {
-      await apiPost('/simulate-payment', { paymentId, state: simState })
     } catch (err) {
-      console.error(`${TAG} Simulatie mislukt:`, (err as Error).message)
+      setFoutmelding(`Annuleren mislukt: ${(err as Error).message}. Status wordt gevolgd.`)
     }
-  }, [])
+    // Niet bevestigd geannuleerd: blijf volgen zodat een betaling niet verloren gaat
+    setStatus('wachten')
+    poll()
+    return false
+  }, [poll, verwerk])
 
-  // ── annuleer ───────────────────────────────────────────────────────────────
-
-  const annuleer = useCallback(() => {
-    console.log(`${TAG} annuleer() — polling gestopt`)
-    stopPolling()
-    betalingRef.current  = null
-    isBezigRef.current   = false
-    setState({
-      status:                  'idle',
-      foutmelding:             null,
-      terminals:               [],
-      geselecteerdeTerminalId: null,
-      betalingId:              null,
-      changePaymentStateUrl:   null,
-    })
-  }, [])
-
-  // ── opnieuw ────────────────────────────────────────────────────────────────
-  // Reset naar idle — de component herlaadt de terminals via effect
-
+  /** Nieuwe poging na een mislukte of foutieve betaling. */
   const opnieuw = useCallback(() => {
-    console.log(`${TAG} opnieuw()`)
     stopPolling()
-    betalingRef.current  = null
-    isBezigRef.current   = false
-    setState({
-      status:                  'idle',
-      foutmelding:             null,
-      terminals:               [],
-      geselecteerdeTerminalId: null,
-      betalingId:              null,
-      changePaymentStateUrl:   null,
-    })
+    // Alleen een nieuwe sleutel als er een afgeronde (mislukte) betaling was;
+    // na een technische fout houden we dezelfde sleutel (idempotent opnieuw).
+    if (betalingRef.current) sleutelRef.current = crypto.randomUUID()
+    betalingRef.current = null
+    setBetalingId(null); setFoutmelding(null); setTestUrl(null)
+    setStatus('idle')
   }, [])
 
   return {
-    ...state,
-    laadTerminals,
-    startBetaling,
-    simuleer,
-    annuleer,
-    opnieuw,
+    status, foutmelding, terminals, betalingId, testUrl, verbindingWeg,
+    geslagenTerminalId,
+    laadTerminals, startBetaling, annuleer, opnieuw,
   }
 }

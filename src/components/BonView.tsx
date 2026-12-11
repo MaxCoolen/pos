@@ -43,7 +43,7 @@ export function BonView({ bon }: BonViewProps) {
   return (
     <div
       id="bon-content"
-      className="bg-white text-gray-900 font-mono text-[13px] leading-relaxed w-full max-w-[340px] mx-auto select-text print:max-w-none print:w-full"
+      className="bg-white text-gray-900 font-receipt text-[13px] leading-relaxed w-full max-w-[340px] mx-auto select-text print:max-w-none print:w-full"
     >
       {/* ── Bedrijfsinfo ── */}
       <div className="text-center mb-3">
@@ -75,6 +75,16 @@ export function BonView({ bon }: BonViewProps) {
         </>
       )}
 
+      {bon.bestelnummer != null && (
+        <>
+          <Divider />
+          <div className="text-center">
+            <p className="text-[22px] font-black leading-tight">Bestelnr. {bon.bestelnummer}</p>
+            {bon.bestelType && <p className="text-[12px] text-gray-600">{bon.bestelType === 'hier' ? 'Hier eten' : 'Afhalen'}</p>}
+          </div>
+        </>
+      )}
+
       <Divider />
 
       {/* ── Transactie info ── */}
@@ -98,6 +108,12 @@ export function BonView({ bon }: BonViewProps) {
               </span>
               <span className="font-medium text-gray-900">{fmt(r.prijs * r.aantal)}</span>
             </div>
+            {/* Variatie en extras als ingerekte subregels */}
+            {(r.subRegels ?? []).map((s, j) => (
+              <p key={j} className="text-[11px] text-gray-400 pl-4">
+                — {s.naam}{s.prijs > 0 ? `: ${fmt(s.prijs)}` : ''}
+              </p>
+            ))}
           </div>
         ))}
       </div>
@@ -143,6 +159,12 @@ export function BonView({ bon }: BonViewProps) {
       {/* ── Betaling ── */}
       <div className="mb-3 space-y-0.5 text-[12px]">
         <Row label="Betaalmethode" value={METHODE_LABEL[bon.betaalmethode] ?? bon.betaalmethode} />
+        {bon.betaalmethode === 'gesplitst' && bon.contantCents != null && (
+          <Row label="  Contant" value={fmt(bon.contantCents / 100)} />
+        )}
+        {bon.betaalmethode === 'gesplitst' && bon.pinCents != null && (
+          <Row label="  Pin" value={fmt(bon.pinCents / 100)} />
+        )}
         {bon.betaaldCents != null && (
           <Row label="Betaald" value={fmt(bon.betaaldCents / 100)} />
         )}

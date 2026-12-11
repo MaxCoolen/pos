@@ -3,16 +3,9 @@ import { persist } from 'zustand/middleware'
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import type { Product } from '../types'
 import { supabase } from '../lib/supabase'
+import { schrijf } from '../lib/beheer'
 import { useAppStore } from './useAppStore'
 
-const DEMO_PRODUCTS: Product[] = [
-  { id: '1', naam: 'Broodje Kip',  prijs: 5.50, categorie: 'Broodjes', prijsType: 'stuk', btw: 9, kleur: '#FEF3C7' },
-  { id: '2', naam: 'Kip Wrap',     prijs: 6.00, categorie: 'Broodjes', prijsType: 'stuk', btw: 9, kleur: '#FEF3C7' },
-  { id: '3', naam: 'Friet',        prijs: 3.00, categorie: 'Snacks',   prijsType: 'stuk', btw: 9, kleur: '#FFF7ED' },
-  { id: '4', naam: 'Kip Nuggets',  prijs: 4.50, categorie: 'Snacks',   prijsType: 'stuk', btw: 9, kleur: '#FFF7ED' },
-  { id: '5', naam: 'Cola',         prijs: 2.50, categorie: 'Drank',    prijsType: 'stuk', btw: 9, kleur: '#EFF6FF' },
-  { id: '6', naam: 'Fanta',        prijs: 2.50, categorie: 'Drank',    prijsType: 'stuk', btw: 9, kleur: '#FFF7ED' },
-]
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function dbToProduct(row: any): Product {
@@ -24,66 +17,69 @@ function dbToProduct(row: any): Product {
     prijsType: (row.prijs_type as 'stuk' | 'kg') ?? 'stuk',
     btw: (row.btw as 0 | 9 | 21) ?? 9,
     kleur: (row.kleur as string) ?? undefined,
-    variaties: row.variaties ?? [],
-    extras: row.extras ?? [],
+    // Backward compat: oud formaat had 'meerprijs', nieuw formaat heeft 'prijs'
+    // variaties/extras kunnen als JSON string binnenkomen vanuit Supabase
+    variaties: (typeof row.variaties === 'string' ? JSON.parse(row.variaties) : row.variaties ?? [])
+      .map((v: { id: string; naam: string; prijs?: number; meerprijs?: number }) => ({
+        id: v.id,
+        naam: v.naam,
+        prijs: v.prijs ?? v.meerprijs ?? 0,
+      })),
+    extras: typeof row.extras === 'string' ? JSON.parse(row.extras) : (row.extras ?? []),
+    keukenbon: Boolean(row.keukenbon),
   }
 }
 
 interface ProductStore {
   producten: Product[]
   _channel: RealtimeChannel | null
-  voegProductToe: (product: Omit<Product, 'id'>) => Promise<void>
-  updateProduct: (id: string, updates: Partial<Omit<Product, 'id'>>) => Promise<void>
-  verwijderProduct: (id: string) => Promise<void>
+  voegProductToe: (product: Omit<Product, 'id'>) => Promise<boolean>
+  updateProduct: (id: string, updates: Partial<Omit<Product, 'id'>>) => Promise<boolean>
+  verwijderProduct: (id: string) => Promise<boolean>
+  /** Keukenbon voor meerdere producten tegelijk aan/uit (bijv. een hele categorie) */
+  zetKeukenbon: (ids: string[], aan: boolean) => Promise<boolean>
   initialiseer: (storeId: string) => Promise<void>
 }
 
 export const useProductStore = create<ProductStore>()(
   persist(
-    (set, get) => ({
-      producten: DEMO_PRODUCTS,
+  (set, get) => ({
+      producten: [],
       _channel: null,
 
       voegProductToe: async (product) => {
         const storeId = useAppStore.getState().currentStoreId
-        if (supabase && storeId) {
-          const { data, error } = await supabase
-            .from('products')
-            .insert({
-              store_id: storeId,
-              naam: product.naam,
-              prijs: product.prijs,
-              categorie: product.categorie,
-              prijs_type: product.prijsType,
-              btw: product.btw,
-              kleur: product.kleur ?? null,
-              aktief: true,
-              variaties: JSON.stringify(product.variaties ?? []),
-              extras: JSON.stringify(product.extras ?? []),
-            })
-            .select()
-            .single()
-          if (error) console.error(error)
-          if (!error && data) {
-            set((state) => {
-              if (state.producten.some((p) => p.id === data.id)) return state
-              return { producten: [...state.producten, dbToProduct(data)] }
-            })
-          }
-        } else {
-          set((state) => ({
-            producten: [...state.producten, { ...product, id: Date.now().toString() }],
-          }))
+        if (!supabase || !storeId) {
+          set((state) => ({ producten: [...state.producten, { ...product, id: crypto.randomUUID() }] }))
+          return true
         }
+        const data = await schrijf('Product toevoegen', () => supabase!
+          .from('products')
+          .insert({
+            store_id: storeId,
+            naam: product.naam,
+            prijs: product.prijs,
+            categorie: product.categorie,
+            prijs_type: product.prijsType,
+            btw: product.btw,
+            kleur: product.kleur ?? null,
+            aktief: true,
+            variaties: JSON.stringify(product.variaties ?? []),
+            extras: JSON.stringify(product.extras ?? []),
+            keukenbon: product.keukenbon ?? false,
+          })
+          .select()
+          .single())
+        if (!data) return false
+        set((state) => {
+          if (state.producten.some((p) => p.id === data.id)) return state
+          return { producten: [...state.producten, dbToProduct(data)] }
+        })
+        return true
       },
 
       updateProduct: async (id, updates) => {
-        // Optimistic update
-        set((state) => ({
-          producten: state.producten.map((p) => (p.id === id ? { ...p, ...updates } : p)),
-        }))
-        const storeId = useAppStore.getState().currentStoreId
-        if (supabase && storeId) {
+        if (supabase && useAppStore.getState().currentStoreId) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const dbUpdates: Record<string, any> = {}
           if (updates.naam !== undefined) dbUpdates.naam = updates.naam
@@ -94,18 +90,39 @@ export const useProductStore = create<ProductStore>()(
           if (updates.kleur !== undefined) dbUpdates.kleur = updates.kleur
           if (updates.variaties !== undefined) dbUpdates.variaties = JSON.stringify(updates.variaties)
           if (updates.extras !== undefined) dbUpdates.extras = JSON.stringify(updates.extras)
-          await supabase.from('products').update(dbUpdates).eq('id', id)
+          if (updates.keukenbon !== undefined) dbUpdates.keukenbon = updates.keukenbon
+          const ok = await schrijf('Product opslaan', () => supabase!.from('products').update(dbUpdates).eq('id', id))
+          if (!ok) return false
         }
+        set((state) => ({
+          producten: state.producten.map((p) => (p.id === id ? { ...p, ...updates } : p)),
+        }))
+        return true
+      },
+
+      zetKeukenbon: async (ids, aan) => {
+        if (ids.length === 0) return true
+        if (supabase && useAppStore.getState().currentStoreId) {
+          const ok = await schrijf('Keukenbon instellen', () => supabase!.from('products').update({ keukenbon: aan }).in('id', ids))
+          if (!ok) return false
+        }
+        const set_ = new Set(ids)
+        set((state) => ({
+          producten: state.producten.map((p) => (set_.has(p.id) ? { ...p, keukenbon: aan } : p)),
+        }))
+        return true
       },
 
       verwijderProduct: async (id) => {
-        set((state) => ({ producten: state.producten.filter((p) => p.id !== id) }))
-        if (supabase) {
-          await supabase.from('products').update({ aktief: false }).eq('id', id)
+        if (supabase && useAppStore.getState().currentStoreId) {
+          const ok = await schrijf('Product verwijderen', () => supabase!.from('products').update({ aktief: false }).eq('id', id))
+          if (!ok) return false
         }
+        set((state) => ({ producten: state.producten.filter((p) => p.id !== id) }))
+        return true
       },
 
-      initialiseer: async (storeId: string) => {
+initialiseer: async (storeId: string) => {
         if (!supabase) return
 
         const { _channel } = get()
@@ -118,28 +135,7 @@ export const useProductStore = create<ProductStore>()(
           .eq('aktief', true)
         if (error) { console.error('[Producten] Fout bij laden:', error); return }
 
-        if (data.length === 0) {
-          // Eerste keer: schrijf demo-startdata éénmalig naar Supabase
-          console.log('[Producten] Startdata aangemaakt in Supabase')
-          const { data: inserted } = await supabase
-            .from('products')
-            .insert(DEMO_PRODUCTS.map((p) => ({
-              store_id: storeId,
-              naam: p.naam,
-              prijs: p.prijs,
-              categorie: p.categorie,
-              prijs_type: p.prijsType,
-              btw: p.btw,
-              kleur: p.kleur ?? null,
-              aktief: true,
-              variaties: '[]',
-              extras: '[]',
-            })))
-            .select()
-          if (inserted) set({ producten: inserted.map(dbToProduct) })
-        } else {
-          set({ producten: data.map(dbToProduct) })
-        }
+        set({ producten: data.map(dbToProduct) })
 
         const channel = supabase
           .channel(`store-products-${storeId}`)
@@ -170,30 +166,13 @@ export const useProductStore = create<ProductStore>()(
 
         set({ _channel: channel })
       },
-    }),
-    {
-      name: 'pos-producten',
-      version: 3,
-      partialize: (s) => ({ producten: s.producten }),
-      migrate: (stored: unknown, version: number) => {
-        const state = stored as { producten?: Product[] } | null
-        if (!state || !Array.isArray(state.producten)) {
-          return { producten: DEMO_PRODUCTS }
-        }
-        if (version < 3) {
-          return {
-            ...state,
-            producten: state.producten.map((p) => ({
-              ...p,
-              prijsType: p.prijsType ?? 'stuk',
-              btw: p.btw ?? 9,
-              categorie: p.categorie ?? 'Overig',
-              kleur: p.kleur ?? '#F3F4F6',
-            })),
-          }
-        }
-        return state
-      },
-    }
-  )
+  }),
+  {
+    // Lokale kopie: de kassa start ook zonder internet met de laatst bekende producten
+    name: 'pos-producten',
+    version: 4,
+    partialize: (state) => ({ producten: state.producten }),
+    migrate: (oud) => ({ producten: (oud as { producten?: unknown[] })?.producten ?? [] }) as never,
+  },
+  ),
 )
