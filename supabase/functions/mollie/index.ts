@@ -4,8 +4,10 @@
 // (als Supabase secret), nooit in de app.
 //
 // Secrets (zet met `npx supabase secrets set NAAM=waarde`):
-//   MOLLIE_API_KEY        test_... of live_...
-//   POS_TOEGESTANE_EMAILS komma-gescheiden e-mailadressen die mogen afrekenen
+//   MOLLIE_API_KEY            test_... of live_...
+//   POS_TOEGESTANE_GEBRUIKERS komma-gescheiden Supabase user-ID's (uuid) die mogen afrekenen.
+//                             Bewust geen e-mailadressen: een ID kan niemand namaken door
+//                             een account aan te maken met jouw (nog vrije) e-mailadres.
 //
 // Body: { actie: 'terminals' }
 //       { actie: 'start',     bedragCents: number, terminalId: string, sleutel: string }
@@ -18,6 +20,7 @@ const MOLLIE = 'https://api.mollie.com/v2'
 const TERMINAL_RE = /^term_[A-Za-z0-9]{1,40}$/
 const BETALING_RE = /^tr_[A-Za-z0-9]{1,40}$/
 const SLEUTEL_RE = /^[A-Za-z0-9-]{8,64}$/
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MAX_CENTS = 999_900 // €9999,00
 
 const CORS = {
@@ -70,19 +73,22 @@ Deno.serve(async (req) => {
   if (!/^(test|live)_/.test(mollieKey)) {
     return antwoord(500, { fout: 'MOLLIE_API_KEY is niet ingesteld op de server' })
   }
-  const toegestaan = (Deno.env.get('POS_TOEGESTANE_EMAILS') ?? '')
-    .split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
+  // Lege of ontbrekende lijst = niemand mag afrekenen (faalt dicht)
+  const toegestaan = (Deno.env.get('POS_TOEGESTANE_GEBRUIKERS') ?? '')
+    .split(',').map((e) => e.trim().toLowerCase()).filter((e) => UUID_RE.test(e))
 
   // ── Authenticatie: alleen ingelogde, toegestane gebruikers ──────────────────
   const authHeader = req.headers.get('Authorization') ?? ''
+  if (!authHeader.startsWith('Bearer ')) return antwoord(401, { fout: 'Niet ingelogd' })
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,
     Deno.env.get('SUPABASE_ANON_KEY')!,
     { global: { headers: { Authorization: authHeader } } },
   )
+  // getUser() laat de Auth-server het token controleren (niet alleen decoderen)
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user?.email) return antwoord(401, { fout: 'Niet ingelogd' })
-  if (!toegestaan.includes(user.email.toLowerCase())) {
+  if (!user?.id) return antwoord(401, { fout: 'Niet ingelogd' })
+  if (user.is_anonymous || !toegestaan.includes(user.id.toLowerCase())) {
     return antwoord(403, { fout: 'Dit account mag geen betalingen starten' })
   }
 

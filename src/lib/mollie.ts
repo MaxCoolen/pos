@@ -46,7 +46,7 @@ export async function mollieApi<T>(verzoek: Verzoek): Promise<T> {
 function leesbareFout(fout: string, status?: number): string {
   const f = fout.toLowerCase()
   if (status === 403 || f.includes('mag geen betalingen')) {
-    return 'Dit account mag niet pinnen. Zet je e-mailadres in het Supabase-secret POS_TOEGESTANE_EMAILS.'
+    return 'Dit account mag niet pinnen. Zet het user-ID van dit account in het Supabase-secret POS_TOEGESTANE_GEBRUIKERS.'
   }
   if (status === 401 || f.includes('niet ingelogd')) {
     return 'Je sessie is verlopen. Log opnieuw in.'

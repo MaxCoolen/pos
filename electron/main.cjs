@@ -1,28 +1,95 @@
 'use strict'
 
-const { app, BrowserWindow, ipcMain, screen, session } = require('electron')
+const { app, BrowserWindow, ipcMain, screen, session, shell } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const os = require('os')
+const url = require('url')
 const { execFile } = require('child_process')
 
 // Voorkom crashes bij Supabase realtime websockets
 app.commandLine.appendSwitch('disable-features', 'OutOfBlinkCors')
 
 const isDev = !app.isPackaged
+const DIST_MAP = path.resolve(__dirname, '../dist')
 
 // ─── Toegestane origins voor navigatie ────────────────────────────────────────
 
-/** Patroon voor geldige interne URLs: localhost dev-server of file:// productie */
-function isInternalUrl(url) {
+/**
+ * Alleen de eigen app is "intern": in productie uitsluitend bestanden in de
+ * meegeleverde dist-map (dus niet willekeurige bestanden op de schijf), in
+ * ontwikkeling alleen de Vite-server.
+ */
+function isInternalUrl(adres) {
   try {
-    const parsed = new URL(url)
-    if (parsed.protocol === 'file:') return true
-    if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) return true
-    return false
+    const parsed = new URL(adres)
+    if (isDev) {
+      return parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    }
+    if (parsed.protocol !== 'file:') return false
+    const bestand = path.resolve(url.fileURLToPath(parsed))
+    return bestand === DIST_MAP || bestand.startsWith(DIST_MAP + path.sep)
   } catch {
     return false
   }
+}
+
+/** Externe links die we in de gewone browser mogen openen (Mollie-testpagina). */
+function magExternOpenen(adres) {
+  try {
+    const parsed = new URL(adres)
+    return parsed.protocol === 'https:' && (parsed.hostname === 'mollie.com' || parsed.hostname.endsWith('.mollie.com'))
+  } catch {
+    return false
+  }
+}
+
+/** Gedeelde, dichtgezette instellingen voor elk venster. */
+const VEILIGE_WEBPREFERENCES = {
+  preload: path.join(__dirname, 'preload.cjs'),
+  contextIsolation: true,
+  nodeIntegration: false,
+  sandbox: true,
+  webSecurity: true,
+  // Ontwikkelaarstools alleen tijdens ontwikkeling: anders kan iemand achter de
+  // kassa de inlogsessie uitlezen
+  devTools: isDev,
+}
+
+// ─── Elk venster en elke pagina: dicht tenzij expliciet toegestaan ───────────
+app.on('web-contents-created', (_e, contents) => {
+  // Nieuwe vensters: alleen een leeg venster voor de PDF-export (eigen inhoud),
+  // Mollie-links in de gewone browser, al het andere geweigerd
+  contents.setWindowOpenHandler(({ url: adres }) => {
+    if (adres === 'about:blank' || adres === '') {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { ...VEILIGE_WEBPREFERENCES, preload: undefined } },
+      }
+    }
+    if (magExternOpenen(adres)) void shell.openExternal(adres)
+    return { action: 'deny' }
+  })
+  contents.on('will-navigate', (event, adres) => {
+    if (!isInternalUrl(adres)) {
+      console.warn('[Electron] Geblokkeerde navigatie:', adres)
+      event.preventDefault()
+    }
+  })
+  contents.on('will-redirect', (event, adres) => {
+    if (!isInternalUrl(adres)) event.preventDefault()
+  })
+  contents.on('will-attach-webview', (event) => event.preventDefault())
+})
+
+// ─── IPC: alleen berichten van de eigen app-vensters ────────────────────────
+function vanEigenVenster(event, alleenKassa = false) {
+  const frame = event.senderFrame
+  if (!frame || frame.parent !== null || !isInternalUrl(frame.url)) return false
+  const kassa = mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents
+  if (alleenKassa) return Boolean(kassa)
+  const klant = klantenschermWindow && !klantenschermWindow.isDestroyed() && event.sender === klantenschermWindow.webContents
+  return Boolean(kassa || klant)
 }
 
 // Maar één kassa-venster tegelijk: een tweede start focust het bestaande venster
@@ -46,26 +113,7 @@ function createMainWindow() {
   mainWindow = new BrowserWindow({
     fullscreen: true,
     autoHideMenuBar: true,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  })
-
-  // Blokkeer navigatie naar externe URLs (XSS-beveiliging)
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!isInternalUrl(url)) {
-      console.warn('[Electron] Geblokkeerde navigatie naar externe URL:', url)
-      event.preventDefault()
-    }
-  })
-
-  mainWindow.webContents.on('will-redirect', (event, url) => {
-    if (!isInternalUrl(url)) {
-      console.warn('[Electron] Geblokkeerde redirect naar externe URL:', url)
-      event.preventDefault()
-    }
+    webPreferences: VEILIGE_WEBPREFERENCES,
   })
 
   // Zelfherstel: crasht of bevriest de pagina, dan herladen we hem automatisch.
@@ -117,26 +165,7 @@ function openKlantenscherm() {
     y: doelScherm.bounds.y,
     fullscreen: true,
     autoHideMenuBar: true,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  })
-
-  // Blokkeer navigatie naar externe URLs op klantenscherm
-  klantenschermWindow.webContents.on('will-navigate', (event, url) => {
-    if (!isInternalUrl(url)) {
-      console.warn('[Electron] Klantenscherm: geblokkeerde navigatie naar externe URL:', url)
-      event.preventDefault()
-    }
-  })
-
-  klantenschermWindow.webContents.on('will-redirect', (event, url) => {
-    if (!isInternalUrl(url)) {
-      console.warn('[Electron] Klantenscherm: geblokkeerde redirect naar externe URL:', url)
-      event.preventDefault()
-    }
+    webPreferences: VEILIGE_WEBPREFERENCES,
   })
 
   if (isDev) {
@@ -155,12 +184,14 @@ function openKlantenscherm() {
 
 // ─── IPC handlers ─────────────────────────────────────────────────────────────
 
-ipcMain.handle('open-klantenscherm', () => {
+ipcMain.handle('open-klantenscherm', (e) => {
+  if (!vanEigenVenster(e, true)) return { success: false }
   openKlantenscherm()
   return { success: true }
 })
 
-ipcMain.handle('sluit-klantenscherm', () => {
+ipcMain.handle('sluit-klantenscherm', (e) => {
+  if (!vanEigenVenster(e, true)) return { success: false }
   if (klantenschermWindow && !klantenschermWindow.isDestroyed()) {
     klantenschermWindow.close()
     klantenschermWindow = null
@@ -168,11 +199,13 @@ ipcMain.handle('sluit-klantenscherm', () => {
   return { success: true }
 })
 
-ipcMain.handle('detecteer-schermen', () => {
+ipcMain.handle('detecteer-schermen', (e) => {
+  if (!vanEigenVenster(e)) return 0
   return screen.getAllDisplays().length
 })
 
-ipcMain.handle('minimaliseer-app', () => {
+ipcMain.handle('minimaliseer-app', (e) => {
+  if (!vanEigenVenster(e, true)) return { success: false }
   if (mainWindow) mainWindow.minimize()
   return { success: true }
 })
@@ -184,7 +217,8 @@ ipcMain.handle('minimaliseer-app', () => {
 
 let klantenschermAuto = false
 
-ipcMain.handle('klantenscherm-auto', (_e, aan) => {
+ipcMain.handle('klantenscherm-auto', (e, aan) => {
+  if (!vanEigenVenster(e, true)) return { success: false }
   klantenschermAuto = aan === true
   return { success: true }
 })
@@ -307,13 +341,14 @@ function printRaw(printer, bytes) {
   })
 }
 
-ipcMain.handle('printers', async () => {
-  if (!mainWindow) return []
+ipcMain.handle('printers', async (e) => {
+  if (!mainWindow || !vanEigenVenster(e, true)) return []
   const lijst = await mainWindow.webContents.getPrintersAsync()
   return lijst.map((p) => ({ naam: p.name, label: p.displayName || p.name, standaard: Boolean(p.isDefault) }))
 })
 
-ipcMain.handle('print-raw', async (_e, printer, data) => {
+ipcMain.handle('print-raw', async (e, printer, data) => {
+  if (!vanEigenVenster(e, true)) return { ok: false, fout: 'Niet toegestaan' }
   if (process.platform !== 'win32') return { ok: false, fout: 'Printen werkt alleen op Windows' }
   if (typeof printer !== 'string' || printer.length === 0 || printer.length > 256) return { ok: false, fout: 'Geen printer gekozen' }
   if (!(data instanceof Uint8Array) || data.length === 0 || data.length > 2_000_000) return { ok: false, fout: 'Ongeldige printopdracht' }
@@ -330,9 +365,17 @@ ipcMain.handle('print-raw', async (_e, printer, data) => {
 // ─── App lifecycle ────────────────────────────────────────────────────────────
 
 app.whenReady().then(() => {
-  // ── CSP via response headers ──────────────────────────────────────────────
-  // Staat alleen scripts/styles/connect toe naar eigen origin + Supabase + Mollie
-  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+  // ── Toestemmingen (camera, microfoon, locatie, meldingen, …): de kassa
+  // heeft er geen nodig, dus alles geweigerd behalve schermvullend afspelen
+  const toegestaan = new Set(['fullscreen'])
+  session.defaultSession.setPermissionRequestHandler((_wc, recht, callback) => callback(toegestaan.has(recht)))
+  session.defaultSession.setPermissionCheckHandler((_wc, recht) => toegestaan.has(recht))
+
+  // ── CSP ──────────────────────────────────────────────────────────────────
+  // In productie staat een strikte CSP als <meta> in index.html (zie
+  // vite.config.ts → cspMeta; response-headers gelden niet voor file://).
+  // Deze ruimere header is alleen voor de Vite-dev-server (hot reload).
+  if (isDev) session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({
       responseHeaders: {
         ...details.responseHeaders,

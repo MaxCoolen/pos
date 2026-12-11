@@ -19,7 +19,7 @@ There is no test runner configured. Validate changes with `npx tsc -b` then `npm
 
 - **Offline-first.** The device is the source of truth; Supabase is backup + reporting. Products, categories, cart, parked carts and recent transactions are persisted in localStorage so the till starts and sells without internet.
 - **Every sale goes into the outbox first** (`pos-pending-sync`, `useTransactieStore`) and is removed only after header *and* lines are confirmed. Writes are idempotent (client-generated ids + `upsert ... ignoreDuplicates`), so retries never double-book. Sync runs on start, every 30 s and on `online`.
-- **Pin payments** go through the Supabase Edge Function `supabase/functions/mollie` (no local server). It requires a logged-in user whose e-mail is in the `POS_TOEGESTANE_EMAILS` secret; the Mollie key lives only in the `MOLLIE_API_KEY` secret. Payments are created with an Idempotency-Key. "Annuleren" cancels on the terminal; if that is not confirmed the app keeps polling. A "handmatig afronden" fallback always exists.
+- **Pin payments** go through the Supabase Edge Function `supabase/functions/mollie` (no local server). It requires a logged-in user whose user id (uuid, not e-mail: e-mails can be claimed by a new sign-up) is in the `POS_TOEGESTANE_GEBRUIKERS` secret, comma-separated; empty = nobody (fails closed); the Mollie key lives only in the `MOLLIE_API_KEY` secret. Payments are created with an Idempotency-Key. "Annuleren" cancels on the terminal; if that is not confirmed the app keeps polling. A "handmatig afronden" fallback always exists.
 - During a pin payment the modal cannot be closed by clicking the backdrop.
 
 ## Two modes (`src/lib/modus.ts`)

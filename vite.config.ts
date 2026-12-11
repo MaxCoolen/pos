@@ -1,6 +1,46 @@
-import { defineConfig, loadEnv } from 'vite'
+import { createHash } from 'node:crypto'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
+
+/**
+ * Strikte Content-Security-Policy als <meta> in de gebouwde index.html.
+ * Werkt zowel in Electron (file://, waar response-headers niet gelden) als op
+ * Vercel. Inline-scripts zijn alleen toegestaan via hun exacte sha256-hash, dus
+ * geïnjecteerde code (XSS) kan niet draaien. Alleen bij `build`: de dev-server
+ * heeft inline-scripts nodig voor hot reload.
+ */
+function cspMeta(): Plugin {
+  return {
+    name: 'csp-meta',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html) {
+        const hashes = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)]
+          // De HTML-parser zet CRLF/CR om naar LF vóór het hashen (index.html heeft
+          // op Windows CRLF), dus hier hetzelfde doen, anders klopt de hash niet
+          .map((m) => (m[1] ?? '').replace(/\r\n?/g, '\n'))
+          .map((code) => `'sha256-${createHash('sha256').update(code, 'utf8').digest('base64')}'`)
+        const csp = [
+          "default-src 'self'",
+          `script-src 'self' ${hashes.join(' ')}`.trim(),
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' data: blob: https:",
+          "font-src 'self' data:",
+          "media-src 'self' blob:",
+          "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
+          "frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com",
+          "worker-src 'self'",
+          "object-src 'none'",
+          "base-uri 'self'",
+          "form-action 'self'",
+        ].join('; ')
+        return html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${csp}" />`)
+      },
+    },
+  }
+}
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
@@ -15,6 +55,7 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
     react(),
+    cspMeta(),
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
