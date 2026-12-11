@@ -143,7 +143,7 @@ export function PromoSlideshow({
               color: promo.tekstKleur || '#ffffff',
             }}
           >
-            <p className="text-[44px] font-bold leading-[1.1] tracking-[-0.03em] whitespace-pre-wrap break-words max-w-2xl">
+            <p className="text-[44px] font-bold leading-[1.1] tracking-[-0.03em] whitespace-pre-wrap break-words max-w-[min(42rem,54vw)]">
               {promo.tekst || ''}
             </p>
           </div>
@@ -151,7 +151,7 @@ export function PromoSlideshow({
       </div>
 
       {n > 1 && (
-        <div className="absolute bottom-3 left-0 right-0 flex justify-center gap-1.5 pointer-events-none">
+        <div className="absolute bottom-8 left-0 right-0 flex justify-center gap-1.5 pointer-events-none">
           {actief.map((p, i) => (
             <span
               key={p.id}

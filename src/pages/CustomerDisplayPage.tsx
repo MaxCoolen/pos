@@ -33,16 +33,33 @@ const LICHT: React.CSSProperties = {
   ['--accent' as string]: '#007AFF',
 }
 
-// ─── welkom (lege bestelling) ─────────────────────────────────────────────────
+// Breedte van het bestelpaneel (% van het scherm), witruimte rond de promokaart
+// en de overgang: SwiftUI-veer "smooth" (geen doorschieten, dus de kaart
+// schiet nooit voorbij zijn rand)
+const PANEEL = 40
+const MARGE = 20
+const OVERGANG =
+  'transform var(--spring-smooth-duur) var(--spring-smooth), clip-path var(--spring-smooth-duur) var(--spring-smooth), opacity var(--spring-smooth-duur) var(--spring-smooth)'
 
-function Welkom({ promoties, bedrijfsnaam, logo }: { promoties: Promotie[]; bedrijfsnaam: string; logo: string | null }) {
+// ─── achtergrond: promoties of welkom ────────────────────────────────────────
+// Eén laag die altijd blijft staan: zonder bestelling vult hij het scherm, met
+// een bestelling krimpt hij tot een afgeronde kaart rechts. De slideshow wordt
+// daarbij nooit opnieuw opgebouwd, dus een video loopt gewoon door.
+
+function Achtergrond({
+  promoties, bedrijfsnaam, logo, bestelling,
+}: { promoties: Promotie[]; bedrijfsnaam: string; logo: string | null; bestelling: boolean }) {
   if (promoties.length > 0) {
     return (
-      <div className="h-screen w-screen bg-black overflow-hidden relative">
+      <div className="relative w-full h-full bg-black">
         <PromoSlideshow promoties={promoties} className="w-full h-full" />
         <div
           className="absolute bottom-0 inset-x-0 px-10 py-8 flex items-center gap-4"
-          style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.7), transparent)' }}
+          style={{
+            background: 'linear-gradient(to top, rgba(0,0,0,0.7), transparent)',
+            opacity: bestelling ? 0 : 1,
+            transition: 'opacity var(--spring-snappy-duur) var(--spring-snappy)',
+          }}
         >
           {logo && <img src={logo} alt="" className="max-h-10 w-auto object-contain" />}
           <p className="text-white text-[26px] font-semibold tracking-[-0.02em]">{bedrijfsnaam}</p>
@@ -51,7 +68,7 @@ function Welkom({ promoties, bedrijfsnaam, logo }: { promoties: Promotie[]; bedr
     )
   }
   return (
-    <div className="relative h-screen w-screen flex flex-col items-center justify-center bg-[var(--bg)]" style={LICHT}>
+    <div className="relative w-full h-full flex flex-col items-center justify-center bg-[var(--surface)]">
       <div
         aria-hidden
         className="pointer-events-none absolute inset-0"
@@ -194,10 +211,16 @@ export function CustomerDisplayPage() {
     return () => { window.removeEventListener('storage', onStorage); clearInterval(id) }
   }, [])
 
-  const { totaal: korting } = useMemo(() => berekenKortingen(items, kortingen), [items, kortingen])
-  const kortingMap = useMemo(() => berekenItemKortingMap(items, kortingen), [items, kortingen])
+  // Bestelling leeg → het paneel schuift weg met de laatste inhoud erin (niet
+  // eerst leeg flitsen). Nieuwe bestelling → direct de nieuwe inhoud.
+  const bestelling = items.length > 0
+  const [getoond, setGetoond] = useState<CartItem[]>(items)
+  useEffect(() => { if (items.length > 0) setGetoond(items) }, [items])
 
-  const bruto = items.reduce((s, i) => s + i.product.prijs * i.aantal, 0)
+  const { totaal: korting } = useMemo(() => berekenKortingen(getoond, kortingen), [getoond, kortingen])
+  const kortingMap = useMemo(() => berekenItemKortingMap(getoond, kortingen), [getoond, kortingen])
+
+  const bruto = getoond.reduce((s, i) => s + i.product.prijs * i.aantal, 0)
   const netto = Math.max(0, bruto - korting)
   const actiefPromos = useMemo(() => promoties.filter((p) => p.actief), [promoties])
 
@@ -207,31 +230,49 @@ export function CustomerDisplayPage() {
     if (promoties.length > 0) void ruimVideoCacheOp(promoties.map((p) => p.videoUrl))
   }, [promoties])
 
-  if (items.length === 0) {
-    return <Welkom promoties={actiefPromos} bedrijfsnaam={bedrijfsnaam} logo={logo} />
-  }
-
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg)]" style={LICHT}>
-      <div className="w-[40%] min-w-[420px] shrink-0 overflow-hidden">
-        <Bestelling
-          items={items}
-          bedrijfsnaam={bedrijfsnaam}
-          logo={logo}
-          kortingMap={kortingMap}
-          bruto={bruto}
-          netto={netto}
-          korting={korting}
-        />
+    <div className="relative h-screen w-screen overflow-hidden bg-[var(--bg)]" style={LICHT}>
+      {/* Promoties / welkom. Met bestelling: verschoven naar het midden van de
+          rechter 60% en bijgesneden tot een afgeronde kaart (alleen transform +
+          clip-path, dus vloeiend zonder herberekening van de opmaak) */}
+      <div
+        className="absolute inset-0"
+        style={{
+          transform: bestelling ? `translateX(${PANEEL / 2}%)` : 'translateX(0)',
+          clipPath: bestelling
+            ? `inset(${MARGE}px calc(${PANEEL / 2}% + ${MARGE}px) ${MARGE}px calc(${PANEEL / 2}% + ${MARGE}px) round 28px)`
+            : 'inset(0px calc(0% + 0px) 0px calc(0% + 0px) round 0px)',
+          transition: OVERGANG,
+          willChange: 'transform, clip-path',
+        }}
+      >
+        <Achtergrond promoties={actiefPromos} bedrijfsnaam={bedrijfsnaam} logo={logo} bestelling={bestelling} />
       </div>
-      <div className="flex-1 overflow-hidden">
-        {actiefPromos.length > 0 ? (
-          <PromoSlideshow promoties={actiefPromos} className="w-full h-full" />
-        ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center">
-            <Merk logo={logo} size={96} />
-            <p className="mt-6 text-[32px] font-semibold tracking-[-0.025em] text-[var(--label-2)]">{bedrijfsnaam}</p>
-          </div>
+
+      {/* Bestelling: schuift van links in. Bij het leeglopen blijft de laatste
+          inhoud staan tot het paneel uit beeld is */}
+      <div
+        className="absolute inset-y-0 left-0 overflow-hidden"
+        style={{
+          width: `${PANEEL}%`,
+          transform: bestelling ? 'translateX(0)' : 'translateX(-102%)',
+          opacity: bestelling ? 1 : 0.6,
+          transition: OVERGANG,
+          willChange: 'transform',
+          boxShadow: '8px 0 40px rgba(0,0,0,0.08)',
+        }}
+        aria-hidden={!bestelling}
+      >
+        {getoond.length > 0 && (
+          <Bestelling
+            items={getoond}
+            bedrijfsnaam={bedrijfsnaam}
+            logo={logo}
+            kortingMap={kortingMap}
+            bruto={bruto}
+            netto={netto}
+            korting={korting}
+          />
         )}
       </div>
     </div>
